@@ -1,0 +1,51 @@
+# Baked defaults for the edge play. Fake example site.
+# TEST-NET-1 192.0.2.0/24, VLAN 1. Not a real site.
+# apply-site.sh overwrites network and hostname from the accepted site.env.
+# Key names match site-example/inventory/group_vars/all/site.yml.
+# Do not override openshift_releases in this file.
+# The example inventory key `environment` is not repeated here.
+# Ansible reserves that name, so a play would see an empty list.
+# docs/baked-group-vars.md lists keys that stay in the RPM fallback.
+config_root_path: /var/ocp-config
+global_vars_file: "{{ config_root_path }}/infra/global_vars.yaml"
+hostname: edge
+site_name: example
+project: example
+site: example
+network:
+  name: example
+  address: "192.0.2"
+  address_reverse: "2.0.192"
+  subnet_mask: "255.255.255.0"
+  domain_name: example.internal
+  dns1_ipv4_ip: "1"
+  dns2_ipv4_ip: "2"
+  ntp1_ipv4_ip: "1"
+  gateway_ipv4_ip: "1"
+  hosts:
+    seed:
+      hostname: seed.example.internal
+      ipv4_ip: "10"
+      nic_port: eth0
+      boot_drive_device: /dev/sda
+    automation_hub:
+      hostname: automation.example.internal
+      ipv4_ip: "11"
+      nic_port: eth0
+      boot_drive_device: /dev/sda
+    mirror_registry_pickup:
+      hostname: pickup.example.internal
+      ipv4_ip: "12"
+      nic_port: eth0
+      boot_drive_device: /dev/sda
+    central_mirror_registry:
+      hostname: central.example.internal
+      ipv4_ip: "13"
+      nic_port: eth0
+      boot_drive_device: /dev/sda
+    edge_mirror_registry:
+      hostname: edge.example.internal
+      ipv4_ip: "14"
+      nic_port: eth0
+      vlan_id: 1
+      boot_drive_device: /dev/sda

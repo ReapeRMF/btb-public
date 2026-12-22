@@ -1,0 +1,24 @@
+---
+# ISO an iLO can mount as virtual media. The ramdisk files are already
+# in ipa_output_dir. The collector URL is a kernel argument.
+
+- name: Build the hardware-discovery virtual-media ISO
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ virtual_media_iso_script | default(role_path ~ '/files/build-virtual-media-iso.sh', true) }}"
+      - --vmlinuz
+      - "{{ ipa_output_dir }}/vmlinuz"
+      - --initrd
+      - "{{ ipa_output_dir }}/initrd.img"
+      - --collector-url
+      - "{{ collector_api_url }}"
+      - --output
+      - "{{ ipa_output_dir }}/hw-discovery.iso"
+  changed_when: true
+
+- name: Confirm the virtual-media ISO was written
+  ansible.builtin.stat:
+    path: "{{ ipa_output_dir }}/hw-discovery.iso"
+  register: hw_discovery_iso
+  failed_when: not hw_discovery_iso.stat.exists or hw_discovery_iso.stat.size == 0

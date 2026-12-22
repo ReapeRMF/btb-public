@@ -1,0 +1,58 @@
+- name: Log into the cluster without tls verification
+# phase 1 does not reflow this existing block
+# yamllint disable rule:line-length rule:indentation rule:comments
+  ansible.builtin.shell: |
+    export KUBECONFIG={{ ocp_cluster_post_install_ocp_install_dir }}/auth/kubeconfig;
+    /usr/local/bin/oc login https://api.{{ ocp_cluster_post_install_ocp_cluster_name }}.{{ ocp_cluster_post_install_site_domain_name }}:6443 -u kubeadmin -p {{ lookup('file', '{{ ocp_cluster_post_install_ocp_install_dir }}/auth/kubeadmin-password') }} --insecure-skip-tls-verify
+# yamllint enable rule:line-length rule:indentation rule:comments
+  register: oc_login
+  until: oc_login.rc == 0
+  changed_when: oc_login.rc != 0
+  retries: 15
+  delay: 60
+
+- name: Obtain the name of the OpenShift authentication pod
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ ocp_cluster_post_install_kubeconfig_filename }}"
+    api_version: v1
+    kind: Pod
+    namespace: openshift-authentication
+    validate_certs: false
+  register: authentication_pod
+
+- name: Obtain the OpenShift Ingress certificates
+  kubernetes.core.k8s_exec:
+    validate_certs: false
+    kubeconfig: "{{ ocp_cluster_post_install_kubeconfig_filename }}"
+    namespace: openshift-authentication
+    pod: "{{ authentication_pod.resources[0].metadata.name }}"
+    command: cat /run/secrets/kubernetes.io/serviceaccount/ca.crt
+  register: ingress_cert
+
+- name: Create Trust Anchor File
+  ansible.builtin.file:
+    path: "/etc/pki/ca-trust/source/anchors/{{ ocp_cluster_post_install_ocp_cluster_name }}.{{ ocp_cluster_post_install_site_domain_name }}-ingress-ca.crt"  # yamllint disable-line rule:line-length
+    state: touch
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+
+- name: Move the OpenShift Ingress certificates to the proper location
+  ansible.builtin.copy:
+    content: "{{ ingress_cert.stdout_lines | join('\n') }}"
+    dest: "/etc/pki/ca-trust/source/anchors/{{ ocp_cluster_post_install_ocp_cluster_name }}.{{ ocp_cluster_post_install_site_domain_name }}-ingress-ca.crt"  # yamllint disable-line rule:line-length
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+
+- name: Move the Registry CA Certificate to the proper location
+  ansible.builtin.shell:
+    cmd: "cp {{ ocp_cluster_post_install_ocp_config_staging_root_dir }}/cluster-install/ca-cert.pem /etc/pki/ca-trust/source/anchors/"  # yamllint disable-line rule:line-length
+
+- name: Update CA Trust
+  ansible.builtin.command: "update-ca-trust"
+  become: true
+  register: update_ca_trust_cmd
+  changed_when: true

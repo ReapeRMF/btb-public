@@ -1,0 +1,88 @@
+---
+- name: Check for the iLO snapshot
+  ansible.builtin.stat:
+    path: "{{ ilo_pxe_prep_snapshot_path }}"
+  register: ilo_pxe_prep_restore_stat
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - restore
+
+- name: Fail when no iLO snapshot exists
+  ansible.builtin.fail:
+    msg: >-
+      No iLO snapshot exists at {{ ilo_pxe_prep_snapshot_path }}.
+      Refusing to restore {{ inventory_hostname }}.
+      Apply ilo_pxe_prep once before restore. The snapshot is written
+      on the controller before any iLO change.
+  when: not ilo_pxe_prep_restore_stat.stat.exists
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - restore
+
+- name: Read the iLO snapshot
+  ansible.builtin.slurp:
+    src: "{{ ilo_pxe_prep_snapshot_path }}"
+  register: ilo_pxe_prep_snapshot_slurp
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - restore
+
+- name: Parse the iLO snapshot
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_snapshot_document: "{{ ilo_pxe_prep_snapshot_slurp.content | b64decode | from_json }}"
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - restore
+
+- name: Read iLO before restore
+  ansible.builtin.include_tasks:
+    file: read.yml
+    apply:
+      delegate_to: localhost
+      become: false
+      tags:
+        - ilo_pxe_prep
+        - restore
+  tags:
+    - ilo_pxe_prep
+    - restore
+
+- name: Compare the iLO with the snapshot
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_plan: >-
+      {{
+        ilo_pxe_prep_current | ilo_pxe_prep_plan(
+          'restore',
+          ilo_pxe_prep_boot_mode,
+          ilo_pxe_prep_generation_defaults,
+          ilo_pxe_prep_nic,
+          ilo_pxe_prep_nic_boot_attribute,
+          ilo_pxe_prep_snapshot_document
+        )
+      }}
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - restore
+
+- name: Restore the iLO diff
+  ansible.builtin.include_tasks:
+    file: write.yml
+    apply:
+      delegate_to: localhost
+      become: false
+      tags:
+        - ilo_pxe_prep
+        - restore
+  tags:
+    - ilo_pxe_prep
+    - restore

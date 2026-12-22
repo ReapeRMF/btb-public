@@ -1,0 +1,78 @@
+---
+# After every repository synced: resolve one install of the whole
+# package list (pins/packages.yml plus btb_packages_extra) against only
+# the staged repositories, in the pinned UBI9 image, with no network
+# repositories enabled. A missing dependency fails here, at fetch time,
+# instead of on the edge. In trimmed mode it also checks that every
+# staged package's requirements are met (repoclosure). Full mode skips
+# that part, because a full mirror carries old packages whose
+# dependencies are long gone. reposync_select.yml wrote the request and
+# the DVD repodata a CDN-less host resolves RHEL packages from.
+
+- name: Find the staged repositories to check
+  ansible.builtin.stat:
+    path: "{{ drive_stage }}/{{ item.dest }}/.btb-reposync-ok"
+  loop: "{{ yum_repos }}"
+  loop_control:
+    label: "{{ item.id }}"
+  register: _btb_closure_marked
+
+- name: List the staged repositories by id
+  ansible.builtin.set_fact:
+    _btb_closure_staged: >-
+      {{ _btb_closure_marked.results | selectattr('stat.exists') | map(attribute='item') | list }}
+
+# label=disable is kept on purpose (the maintainer, Dec 9, 2026): the staged
+# repositories and the checkout are read only, and a :Z relabel or a
+# copy of the inputs was not wanted. See reposync_select.yml.
+- name: Start the closure check command
+  ansible.builtin.set_fact:
+    _btb_closure_argv:
+      - podman
+      - run
+      - --rm
+      - --network
+      - none
+      - --security-opt
+      - label=disable
+      - --volume
+      - "{{ btb_root }}/scripts:/btb:ro"
+      - --volume
+      - "{{ btb_trim_dir }}:/work"
+
+- name: Mount each staged repository read only
+  ansible.builtin.set_fact:
+    _btb_closure_argv: >-
+      {{ _btb_closure_argv
+         + ['--volume', drive_stage ~ '/' ~ item.dest ~ ':/staged/' ~ item.id ~ ':ro'] }}
+  loop: "{{ _btb_closure_staged }}"
+  loop_control:
+    label: "{{ item.id }}"
+
+- name: Name the image and the check
+  ansible.builtin.set_fact:
+    _btb_closure_argv: >-
+      {{ _btb_closure_argv
+         + [btb_ubi_image, 'python3', '/btb/repo_trim.py', 'closure',
+            '--request', '/work/request.json', '--out', '/work/closure']
+         + (['--no-repoclosure'] if btb_reposync_mode == 'full' else []) }}
+
+- name: Point the check at each staged repository
+  ansible.builtin.set_fact:
+    _btb_closure_argv: "{{ _btb_closure_argv + ['--staged', item.id ~ '=/staged/' ~ item.id] }}"
+  loop: "{{ _btb_closure_staged }}"
+  loop_control:
+    label: "{{ item.id }}"
+
+- name: Check the package list installs offline from the staged repositories
+  ansible.builtin.command:
+    argv: "{{ _btb_closure_argv }}"
+  register: _btb_closure
+  changed_when: false
+  check_mode: false
+  when: _btb_closure_staged | length > 0
+
+- name: Show the closure check result
+  ansible.builtin.debug:
+    msg: "{{ _btb_closure.stdout_lines }}"
+  when: _btb_closure_staged | length > 0

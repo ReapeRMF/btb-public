@@ -1,0 +1,334 @@
+---
+- name: Verify the iLO certificate before Redfish modules run
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    - name: GET the Redfish service root with certificate verification
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}/redfish/v1/"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_tls_preflight
+      no_log: true
+      # uri has no check mode. This GET must still run under --check.
+      check_mode: false
+  rescue:
+    - name: Fail closed when the iLO certificate is not trusted
+      ansible.builtin.fail:
+        msg: >-
+          The TLS preflight GET to {{ ilo_pxe_prep_baseuri }} failed.
+          ilo_pxe_prep_validate_certs defaults to true, so this role stops
+          before community.general, which cannot check the certificate.
+          Factory iLO certificates are self-signed. Set
+          ilo_pxe_prep_validate_certs to false to opt out, or set
+          ilo_pxe_prep_ca_path to a bundle that trusts this iLO.
+          The module output is hidden because the task carries the iLO secret.
+
+- name: Read iLO from the controller
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    - name: Read the system, BIOS, and boot order
+      community.general.redfish_info:
+        category:
+          - Systems
+        command:
+          - GetSystemInventory
+          - GetBiosAttributes
+          - GetBootOrder
+          - GetBootOverride
+        baseuri: "{{ ilo_pxe_prep_baseuri }}"
+        username: "{{ ilo_pxe_prep_username }}"
+        password: "{{ ilo_pxe_prep_password }}"
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+      register: ilo_pxe_prep_system_info
+      no_log: true
+
+    - name: Read the iLO manager
+      community.general.redfish_info:
+        category:
+          - Manager
+        command:
+          - GetManagerInventory
+        baseuri: "{{ ilo_pxe_prep_baseuri }}"
+        username: "{{ ilo_pxe_prep_username }}"
+        password: "{{ ilo_pxe_prep_password }}"
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+      register: ilo_pxe_prep_manager_info
+      no_log: true
+
+  rescue:
+    - name: Report an iLO read failure
+      ansible.builtin.fail:
+        msg: >-
+          Reading {{ ilo_pxe_prep_baseuri }} for {{ inventory_hostname }} failed.
+          The module output is hidden because the task carries the iLO password.
+          Check the address, routing from this controller, and the account.
+
+- name: Require the Redfish system, BIOS, and manager
+  ansible.builtin.assert:
+    that:
+      - ilo_pxe_prep_system_info.redfish_facts.system.entries | length > 0
+      - ilo_pxe_prep_system_info.redfish_facts.bios_attribute.entries | length > 0
+      - ilo_pxe_prep_manager_info.redfish_facts.manager.entries | length > 0
+    fail_msg: >-
+      Redfish did not return a system, BIOS attributes, or a manager
+      for {{ ilo_pxe_prep_baseuri }}.
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+
+- name: Record the Redfish system URI
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_system_uri: "{{ ilo_pxe_prep_system_info.redfish_facts.system.entries[0][0].system_uri }}"
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+
+- name: Read Secure Boot and the HPE boot settings
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    - name: Read Secure Boot
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_system_uri }}/SecureBoot"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_secure_boot_body
+      no_log: true
+      # uri has no check mode. This GET must still run under --check.
+      check_mode: false
+
+    - name: Read the persistent boot order
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_system_uri }}/Bios/Boot"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_boot_body
+      no_log: true
+      # uri has no check mode. This GET must still run under --check.
+      check_mode: false
+
+    - name: Record the pending Secure Boot and boot-order URIs
+      ansible.builtin.set_fact:
+        ilo_pxe_prep_secure_settings_uri: "{{ ilo_pxe_prep_secure_settings_uri_template }}"
+        ilo_pxe_prep_boot_settings_uri: "{{ ilo_pxe_prep_boot_settings_uri_template }}"
+      vars:
+        ilo_pxe_prep_secure_settings_uri_template: >-
+          {{
+            ilo_pxe_prep_secure_boot_body.json.get('@Redfish.Settings', {})
+            .get('SettingsObject', {}).get('@odata.id', '')
+          }}
+        ilo_pxe_prep_settings_link: >-
+          {{
+            ilo_pxe_prep_boot_body.json.get('@Redfish.Settings', {}).get('SettingsObject', {}).get('@odata.id', '')
+          }}
+        ilo_pxe_prep_boot_settings_uri_template: >-
+          {{
+            ilo_pxe_prep_settings_link
+            if (ilo_pxe_prep_settings_link | length) > 0
+            else (ilo_pxe_prep_system_uri ~ '/Bios/Boot/Settings')
+          }}
+
+    - name: Read pending BIOS attributes
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_system_uri }}/Bios/Settings"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_bios_settings_body
+      no_log: true
+      check_mode: false
+
+    - name: Read the pending boot order
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_boot_settings_uri }}"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_boot_settings_body
+      no_log: true
+      check_mode: false
+
+    - name: Read pending Secure Boot
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_secure_settings_uri }}"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_secure_settings_body
+      no_log: true
+      check_mode: false
+      when: ilo_pxe_prep_secure_settings_uri | length > 0
+
+  rescue:
+    - name: Report a Secure Boot or boot-order read failure
+      ansible.builtin.fail:
+        msg: >-
+          Reading Secure Boot or Bios/Boot on {{ ilo_pxe_prep_baseuri }}
+          for {{ inventory_hostname }} failed. The module output is hidden
+          because the task carries the iLO password.
+
+- name: Require SecureBootEnable and PersistentBootConfigOrder
+  ansible.builtin.assert:
+    that:
+      - "'SecureBootEnable' in ilo_pxe_prep_secure_boot_body.json"
+      - "'PersistentBootConfigOrder' in ilo_pxe_prep_boot_body.json"
+    fail_msg: >-
+      {{ ilo_pxe_prep_baseuri }} did not return SecureBootEnable and
+      PersistentBootConfigOrder. ilo_pxe_prep supports iLO 5 and iLO 6
+      boot settings.
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+
+- name: Record boot entries, the override, and the settings URI
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_standard_entries: "{{ ilo_pxe_prep_standard_entries_template }}"
+    ilo_pxe_prep_override_body: "{{ ilo_pxe_prep_override_body_template }}"
+    ilo_pxe_prep_boot_settings_uri: "{{ ilo_pxe_prep_boot_settings_uri_template }}"
+  vars:
+    ilo_pxe_prep_standard_entries_template: >-
+      {{
+        ilo_pxe_prep_system_info.redfish_facts.boot_order.entries[0][1]
+        if (ilo_pxe_prep_system_info.redfish_facts.boot_order.entries | default([]) | length) > 0
+        else []
+      }}
+    ilo_pxe_prep_override_body_template: >-
+      {{
+        ilo_pxe_prep_system_info.redfish_facts.boot_override.entries[0][1]
+        if (ilo_pxe_prep_system_info.redfish_facts.boot_override.entries | default([]) | length) > 0
+        else {}
+      }}
+    ilo_pxe_prep_settings_link: >-
+      {{
+        ilo_pxe_prep_boot_body.json.get('@Redfish.Settings', {}).get('SettingsObject', {}).get('@odata.id', '')
+      }}
+    ilo_pxe_prep_boot_settings_uri_template: >-
+      {{
+        ilo_pxe_prep_settings_link
+        if (ilo_pxe_prep_settings_link | length) > 0
+        else (ilo_pxe_prep_system_uri ~ '/Bios/Boot/Settings')
+      }}
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+
+- name: Record the iLO state used for the snapshot and the diff
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_current: "{{ ilo_pxe_prep_current_template }}"
+  vars:
+    ilo_pxe_prep_current_template: >-
+      {{
+        {
+          'model': ilo_pxe_prep_system_info.redfish_facts.system.entries[0][1].Model | default(''),
+          'serial': ilo_pxe_prep_system_info.redfish_facts.system.entries[0][1].SerialNumber | default(''),
+          'firmware_version': ilo_pxe_prep_manager_info.redfish_facts.manager.entries[0][1].FirmwareVersion
+            | default(''),
+          'manager_model': ilo_pxe_prep_manager_info.redfish_facts.manager.entries[0][1].Model | default(''),
+          'bios': ilo_pxe_prep_system_info.redfish_facts.bios_attribute.entries[0][1]
+            | combine(ilo_pxe_prep_bios_settings_body.json.Attributes | default({})),
+          'secure_boot_enable': (
+            ilo_pxe_prep_secure_settings_body.json.SecureBootEnable
+            if (ilo_pxe_prep_secure_settings_body.json | default(none)) is not none
+            else ilo_pxe_prep_secure_boot_body.json.SecureBootEnable
+          ),
+          'persistent_boot_config_order': ilo_pxe_prep_boot_settings_body.json.PersistentBootConfigOrder,
+          'power_state': ilo_pxe_prep_system_info.redfish_facts.system.entries[0][1].PowerState | default('On'),
+          'active_bios': ilo_pxe_prep_system_info.redfish_facts.bios_attribute.entries[0][1],
+          'active_secure_boot_enable': ilo_pxe_prep_secure_boot_body.json.SecureBootEnable,
+          'active_persistent_boot_config_order': ilo_pxe_prep_boot_body.json.PersistentBootConfigOrder,
+          'boot_sources': ilo_pxe_prep_boot_body.json.BootSources | default([]),
+          'standard_boot_entries': ilo_pxe_prep_standard_entries,
+          'boot_override_enabled': ilo_pxe_prep_override_body.BootSourceOverrideEnabled | default('Disabled'),
+          'boot_override_target': ilo_pxe_prep_override_body.BootSourceOverrideTarget | default('None'),
+          'boot_override_mode': ilo_pxe_prep_override_body.BootSourceOverrideMode | default('UEFI')
+        }
+      }}
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore

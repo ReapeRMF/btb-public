@@ -1,0 +1,15 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_imageset_pickup_ocp_config_staging_root_dir: >-
+  {{ pickup_ocp_config_staging_root_dir | default('/var/ocp-config/ocp/dev/baremetal') }}
+ocp_imageset_pickup_ocp_online_pull_secret_filename: >-
+  {{ pickup_ocp_online_pull_secret_filename
+     | default(ocp_imageset_pickup_ocp_config_staging_root_dir ~ '/imageset/pull-secret') }}
+
+# The pre-prefix names the aliases above read. tasks/deprecated-names.yaml
+# reports which of them are set. Exact names, because some prefixes are
+# shared with variables of other roles.
+_ocp_imageset_pickup_deprecated_names:
+  - pickup_ocp_config_staging_root_dir
+  - pickup_ocp_online_pull_secret_filename

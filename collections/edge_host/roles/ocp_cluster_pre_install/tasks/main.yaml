@@ -1,0 +1,100 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+# Placeholder checks on secrets run in two steps: a no_log set_fact turns
+# the secret into booleans, then the assert checks only the booleans. An
+# assert with no_log would censor its own fail_msg ("censored").
+- name: Check whether the pull secret is unset, empty, or a placeholder
+  ansible.builtin.set_fact:
+    _ocp_cluster_pre_install_registry_creds_missing: >-
+      {{ ocp_cluster_pre_install_pull_secret_contents is not defined
+         or ocp_cluster_pre_install_pull_secret_contents is none
+         or (ocp_cluster_pre_install_pull_secret_contents | string | trim | length) == 0 }}
+    _ocp_cluster_pre_install_registry_creds_is_placeholder: >-
+      {{ 'REPLACE_WITH_' in (ocp_cluster_pre_install_pull_secret_contents | default('', true) | string)
+         or 'REPLACE_ME' in (ocp_cluster_pre_install_pull_secret_contents | default('', true) | string) }}
+  no_log: true
+
+- name: Refuse placeholder registry pull credentials
+  ansible.builtin.assert:
+    that:
+      - not (_ocp_cluster_pre_install_registry_creds_missing | bool)
+      - not (_ocp_cluster_pre_install_registry_creds_is_placeholder | bool)
+    fail_msg: >-
+      ocp-pre-install has unset or empty registry pull credentials
+      (the ocp_cluster_pre_install pull-credentials setting), or they
+      still have a
+      REPLACE_WITH_ or REPLACE_ME placeholder. Supply real registry
+      credentials from your vaulted site secrets
+      ($BTB_SITE_DIR/vault/edge-secrets.yml, vault-encrypted).
+
+- name: Refuse example or placeholder site network address
+  ansible.builtin.assert:
+    that:
+      - ocp_cluster_pre_install_site_network_address is defined
+      - ocp_cluster_pre_install_site_network_address is not none
+      - (ocp_cluster_pre_install_site_network_address | default('', true) | string | trim | length) > 0
+      - (ocp_cluster_pre_install_site_network_address | default('', true) | string | trim) != '192.0.2'
+      - "'REPLACE_' not in (ocp_cluster_pre_install_site_network_address | default('', true) | string)"
+    fail_msg: >-
+      ocp_cluster_pre_install_site_network_address is unset, empty, or still
+      set to the example or placeholder value
+      ({{ ocp_cluster_pre_install_site_network_address | default('unset', true) }}).
+      Set your site network in $BTB_SITE_DIR before running ocp_cluster_pre_install.
+
+- name: Refuse example, placeholder, empty, or missing node MAC addresses
+  ansible.builtin.assert:
+    that:
+      - ocp_cluster_pre_install_ocp_nodes is defined
+      - ocp_cluster_pre_install_ocp_nodes is not none
+      - (ocp_cluster_pre_install_ocp_nodes | default([], true) | length) > 0
+      - >-
+        (ocp_cluster_pre_install_ocp_nodes | default([], true)
+         | map(attribute='nic_mac', default='')
+         | map('default', '', true)
+         | map('string') | map('trim')
+         | select('equalto', '')
+         | list | length) == 0
+      - >-
+        (ocp_cluster_pre_install_ocp_nodes | default([], true)
+         | map(attribute='nic_mac', default='')
+         | map('default', '', true)
+         | map('string')
+         | select('search', '(?i)^(52:54:00:00:01:|REPLACE_)')
+         | list | length) == 0
+    fail_msg: >-
+      ocp_cluster_pre_install_ocp_nodes is empty, a node has no nic_mac (or
+      an empty one), or a node still has an example (52:54:00:00:01:*) or
+      REPLACE_* MAC address. Supply your site's real node list with a
+      nic_mac on every node in $BTB_SITE_DIR/edge/group_vars/all/cluster.yml.
+
+- name: Check whether the vSphere password is unset, empty, or a placeholder
+  ansible.builtin.set_fact:
+    _ocp_cluster_pre_install_vsphere_password_missing: >-
+      {{ ocp_cluster_pre_install_vsphere_password is not defined
+         or ocp_cluster_pre_install_vsphere_password is none
+         or (ocp_cluster_pre_install_vsphere_password | string | trim | length) == 0 }}
+    _ocp_cluster_pre_install_vsphere_password_is_placeholder: >-
+      {{ 'REPLACE_' in (ocp_cluster_pre_install_vsphere_password | default('', true) | string) }}
+  when: ocp_cluster_pre_install_platform == 'vsphere'
+  no_log: true
+
+- name: Refuse placeholder vSphere password
+  ansible.builtin.assert:
+    that:
+      - not (_ocp_cluster_pre_install_vsphere_password_missing | bool)
+      - not (_ocp_cluster_pre_install_vsphere_password_is_placeholder | bool)
+    fail_msg: >-
+      ocp_cluster_pre_install_vsphere_password is unset, empty, or still has
+      a REPLACE_* placeholder. Supply it from your vaulted site secrets
+      ($BTB_SITE_DIR/vault/edge-secrets.yml, vault-encrypted).
+  when: ocp_cluster_pre_install_platform == 'vsphere'
+
+- name: Update CA Trust on Provisioning Host
+  ansible.builtin.import_tasks: provisioner-update-ca-trust.yaml
+
+- name: Set OCP Install Configuration Options
+  ansible.builtin.import_tasks: ocp-install-config.yaml
+
+- name: Generate OCP Installation Files
+  ansible.builtin.import_tasks: ocp-generate-install-files.yaml

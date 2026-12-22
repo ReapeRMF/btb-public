@@ -1,0 +1,24 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_cluster_post_install_site_domain_name: "{{ ocp_post_install_site_domain_name | default('example.internal') }}"
+ocp_cluster_post_install_ocp_cluster_name: "{{ ocp_post_install_ocp_cluster_name | default('ocp') }}"
+ocp_cluster_post_install_ocp_config_staging_root_dir: >-
+  {{ ocp_post_install_ocp_config_staging_root_dir | default('/var/ocp-config/ocp/dev/baremetal') }}
+ocp_cluster_post_install_ocp_install_dir: >-
+  {{ ocp_post_install_ocp_install_dir | default('/opt/ocp/baremetal/4.20.36/install') }}
+ocp_cluster_post_install_ocp_imageset_resources_dir: >-
+  {{ ocp_post_install_ocp_imageset_resources_dir | default('/var/ocp/working-dir/cluster-resources') }}
+ocp_cluster_post_install_kubeconfig_filename: >-
+  {{ ocp_post_install_kubeconfig_filename
+     | default(ocp_cluster_post_install_ocp_install_dir ~ '/auth/kubeconfig') }}
+
+ocp_cluster_post_install_catalog_sources: >-
+  {{ ocp_post_install_catalog_sources | default(_ocp_cluster_post_install_catalog_sources) }}
+_ocp_cluster_post_install_catalog_sources:
+  - name: cs-community-operator-index-v4-20
+    namespace: openshift-marketplace
+    poll_interval: 10m
+  - name: cs-redhat-operator-index-v4-20
+    namespace: openshift-marketplace
+    poll_interval: 10m

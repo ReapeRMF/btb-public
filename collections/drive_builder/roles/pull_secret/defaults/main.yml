@@ -1,0 +1,25 @@
+# Standalone defaults. Nothing here reads the builder root, the drive
+# stage, or a builder script. The caller passes the vault destination
+# and the vault-id client.
+
+_pull_secret_manual_path: ""
+_pull_secret_online_fetch_enabled: false
+_pull_secret_refresh: false
+_pull_secret_offline_token: "{{ lookup('ansible.builtin.env', 'RH_OFFLINE_TOKEN') }}"
+_pull_secret_sso_url: https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/token
+_pull_secret_access_token_url: https://api.openshift.com/api/accounts_mgmt/v1/access_token
+_pull_secret_required_registries:
+  - cloud.openshift.com
+  - quay.io
+  - registry.redhat.io
+  - registry.connect.redhat.com
+# Registries left out of the list above for one run. A caller sets this when it
+# knows no later step reads them. It never changes the document.
+_pull_secret_skip_registries: []
+_pull_secret_vault_dest: ""
+_pull_secret_vault_id: edge
+_pull_secret_vault_id_client: ""
+_pull_secret_work_dir: ""
+_pull_secret_temp_path: ""
+_pull_secret_uri_timeout: 60
+_pull_secret_validate_certs: true

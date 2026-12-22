@@ -1,0 +1,67 @@
+- hosts: edge_mirror_registry
+  become: true
+  environment:
+    PATH: "/usr/local/bin:{{ lookup('env', 'PATH') }}"
+  vars_files:
+    # Defined in group_vars/all/site.yml
+    - "{{ global_vars_file }}"
+    # Defined in host_vars/edge.yaml
+    - "{{ edge_vars_file }}"
+
+  # Apply configuration roles
+  tasks:
+    - name: Apply ocp_cluster_pre_install role for bare metal target
+      ansible.builtin.include_role:
+        name: ocp_cluster_pre_install
+      vars:
+        # Configuration root is defined in group_vars/all/site.yml
+        ocp_cluster_pre_install_ocp_config_staging_root_dir: "{{ ocp_pre_install_ocp_config_staging_root_dir if ocp_pre_install_ocp_config_staging_root_dir is defined else config_root_path }}"  # yamllint disable-line rule:line-length
+
+        # Pull from the global_vars_file and set the ocp_cluster_pre_install role variables
+        ocp_cluster_pre_install_site_domain_name: "{{ ocp_pre_install_site_domain_name if ocp_pre_install_site_domain_name is defined else network.domain_name }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_site_network_address: "{{ ocp_pre_install_site_network_address if ocp_pre_install_site_network_address is defined else network.address }}"  # yamllint disable-line rule:line-length
+
+        # Pull from the edge_vars_file and set the ocp_cluster_pre_install role variables
+        ocp_cluster_pre_install_edge_mirror_registry_fqdn: "{{ ocp_pre_install_edge_mirror_registry_fqdn if ocp_pre_install_edge_mirror_registry_fqdn is defined else (hostname ~ '.' ~ network.domain_name) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_installer_dir: "{{ ocp_pre_install_installer_dir if ocp_pre_install_installer_dir is defined else ocp_cluster.installer_dir }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_agent_iso_stage_dir: "{{ ocp_pre_install_agent_iso_stage_dir if ocp_pre_install_agent_iso_stage_dir is defined else ocp_cluster.agent_iso_stage_dir }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_metal_agent_config_template: "{{ ocp_cluster.agent_config_template | default('ocp-metal-agent-config.j2') }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_metal_install_config_template: "{{ ocp_cluster.install_config_template | default('ocp-metal-install-config.j2') }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_platform: "{{ ocp_pre_install_platform if ocp_pre_install_platform is defined else ocp_cluster.platform }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_cluster_name: "{{ ocp_pre_install_ocp_cluster_name if ocp_pre_install_ocp_cluster_name is defined else ocp_cluster.name }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_api_vip: "{{ ocp_pre_install_ocp_api_vip if ocp_pre_install_ocp_api_vip is defined else (network.address ~ '.' ~ ocp_cluster.api_ip) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_apps_vip: "{{ ocp_pre_install_ocp_apps_vip if ocp_pre_install_ocp_apps_vip is defined else (network.address ~ '.' ~ ocp_cluster.apps_ip) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_nodes: "{{ ocp_pre_install_ocp_nodes if ocp_pre_install_ocp_nodes is defined else ocp_cluster.nodes }}"  # yamllint disable-line rule:line-length
+      when: ocp_cluster.platform == "baremetal"
+
+    - name: Apply ocp_cluster_pre_install role for vSphere target
+      ansible.builtin.include_role:
+        name: ocp_cluster_pre_install
+      vars:
+        # Configuration root is defined in group_vars/all/site.yml
+        ocp_cluster_pre_install_ocp_config_staging_root_dir: "{{ ocp_pre_install_ocp_config_staging_root_dir if ocp_pre_install_ocp_config_staging_root_dir is defined else config_root_path }}"  # yamllint disable-line rule:line-length
+
+        # Pull from the global_vars_file and set the ocp_cluster_pre_install role variables
+        ocp_cluster_pre_install_site_domain_name: "{{ ocp_pre_install_site_domain_name if ocp_pre_install_site_domain_name is defined else network.domain_name }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_site_network_address: "{{ ocp_pre_install_site_network_address if ocp_pre_install_site_network_address is defined else network.address }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_site_network_cidr: "{{ ocp_pre_install_site_network_cidr if ocp_pre_install_site_network_cidr is defined else (network.address ~ '.0/24') }}"  # yamllint disable-line rule:line-length
+
+        # Pull from the edge_vars_file and set the ocp_cluster_pre_install role variables
+        ocp_cluster_pre_install_edge_mirror_registry_fqdn: "{{ ocp_pre_install_edge_mirror_registry_fqdn if ocp_pre_install_edge_mirror_registry_fqdn is defined else (hostname ~ '.' ~ network.domain_name) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_installer_dir: "{{ ocp_pre_install_installer_dir if ocp_pre_install_installer_dir is defined else ocp_cluster.installer_dir }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_platform: "{{ ocp_pre_install_platform if ocp_pre_install_platform is defined else ocp_cluster.platform }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_cluster_name: "{{ ocp_pre_install_ocp_cluster_name if ocp_pre_install_ocp_cluster_name is defined else ocp_cluster.name }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_rhcos_image_filename: "{{ ocp_pre_install_vsphere_rhcos_image_filename if ocp_pre_install_vsphere_rhcos_image_filename is defined else (ocp_tools.installers | selectattr('platform', 'equalto', 'vsphere') | map(attribute='rhcos_image_filename') | first) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_api_vip: "{{ ocp_pre_install_ocp_api_vip if ocp_pre_install_ocp_api_vip is defined else (network.address ~ '.' ~ ocp_cluster.api_ip) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_apps_vip: "{{ ocp_pre_install_ocp_apps_vip if ocp_pre_install_ocp_apps_vip is defined else (network.address ~ '.' ~ ocp_cluster.apps_ip) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_nodes: "{{ ocp_pre_install_ocp_nodes if ocp_pre_install_ocp_nodes is defined else ocp_cluster.nodes }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_fqdn: "{{ ocp_pre_install_vsphere_fqdn if ocp_pre_install_vsphere_fqdn is defined else ocp_cluster.failureDomains.server }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_port_number: "{{ ocp_pre_install_vsphere_port_number if ocp_pre_install_vsphere_port_number is defined else (ocp_cluster.vcenters[0].port) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_compute_cluster: "{{ ocp_pre_install_vsphere_compute_cluster if ocp_pre_install_vsphere_compute_cluster is defined else ocp_cluster.failureDomains.topology.computeCluster }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_datacenter_name: "{{ ocp_pre_install_vsphere_datacenter_name if ocp_pre_install_vsphere_datacenter_name is defined else ocp_cluster.failureDomains.topology.datacenter }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_datastore_name: "{{ ocp_pre_install_vsphere_datastore_name if ocp_pre_install_vsphere_datastore_name is defined else ocp_cluster.failureDomains.topology.datastore }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_vm_network_name: "{{ ocp_pre_install_vsphere_vm_network_name if ocp_pre_install_vsphere_vm_network_name is defined else (ocp_cluster.failureDomains.topology.networks[0]) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_resource_pool: "{{ ocp_pre_install_vsphere_resource_pool if ocp_pre_install_vsphere_resource_pool is defined else ocp_cluster.failureDomains.topology.resourcePool }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_username: "{{ ocp_pre_install_vsphere_username if ocp_pre_install_vsphere_username is defined else (ocp_cluster.vcenters[0].user) }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_vsphere_password: "{{ ocp_pre_install_vsphere_password if ocp_pre_install_vsphere_password is defined else (ocp_cluster.vcenters[0].password) }}"  # yamllint disable-line rule:line-length
+      when: ocp_cluster.platform == "vsphere"

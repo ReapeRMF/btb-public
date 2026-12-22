@@ -1,0 +1,17 @@
+[Unit]
+Description=Semaphore UI Server
+After=network-online.target
+Requires=mariadb.service
+ConditionPathExists=/usr/bin/semaphore
+ConditionPathExists={{ ocp_infra_semaphore_config_file_dir }}/{{ ocp_infra_semaphore_config_file_name }}
+
+[Service]
+ExecStart=/usr/bin/semaphore server --config {{ ocp_infra_semaphore_config_file_dir }}/{{ ocp_infra_semaphore_config_file_name }}
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=01s
+User={{ ocp_infra_semaphore_service_user_name }}
+Group={{ ocp_infra_semaphore_service_user_name }}
+
+[Install]
+WantedBy=multi-user.target

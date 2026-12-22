@@ -1,0 +1,122 @@
+argument_specs:
+  main:
+    options:
+      tftp_image:
+        type: str
+        required: false
+        default: localhost/tftp:latest
+        description:
+          - Container image that serves TFTP.
+      tftp_listen_address:
+        type: str
+        required: false
+        description:
+          - >-
+            Address and port in.tftpd binds. The default is genesisIp
+            from group_vars, or 192.0.2.10, with port 69.
+      tftp_publish_rhel97:
+        type: bool
+        required: false
+        default: false
+        description:
+          - >-
+            Copy the RHEL 9.7 installer kernel and initrd into the
+            TFTP root. Leave this false. Those files are not in this
+            product.
+      tftp_root:
+        type: str
+        required: false
+        default: /var/lib/tftpboot
+        description:
+          - Directory the TFTP service serves.
+      tftp_unit_path:
+        type: str
+        required: false
+        default: /etc/systemd/system/tftp.service
+        description:
+          - Unit file this role writes.
+      tftp_apply_runtime:
+        type: bool
+        required: false
+        default: true
+        description:
+          - >-
+            Check podman, stop the host tftp socket, open the firewall,
+            and start the unit. Set false to write only the TFTP root
+            and the unit file.
+      tftp_ipxe_root:
+        type: str
+        required: false
+        default: "{{ tftp_root }}"
+        description:
+          - >-
+            TFTP directory that receives ipxe.pxe and ipxe.efi. The
+            default is tftp_root, the directory the TFTP service serves.
+      tftp_ipxe_http_dir:
+        type: str
+        required: false
+        default: /var/www/html/ipxe
+        description:
+          - HTTP directory that receives the same iPXE binaries.
+      tftp_ipxe_payload_dir:
+        type: str
+        required: false
+        default: ""
+        description:
+          - >-
+            Directory that already holds ipxe.pxe and the ipxeboot/
+            tree. stage-ipxe.yaml copies the member for ipxe_efi_build
+            to ipxe.efi. An empty value fails that task file. The
+            main TFTP tasks do not stage these files.
+      ipxe_pxe_sha256:
+        type: str
+        required: false
+        description:
+          - >-
+            Pinned sha256 of ipxe.pxe from versions.yml.
+            stage-ipxe.yaml fails closed when it is missing or the
+            file does not match.
+      ipxe_efi_build:
+        type: str
+        required: false
+        default: snponly
+        choices:
+          - full
+          - snponly
+        description:
+          - >-
+            UEFI iPXE build staged as ipxe.efi. snponly (the default)
+            is the firmware SNP driver. full is opt-in, per host or
+            group, where SNP misbehaves, and uses iPXE's own NIC
+            drivers. Switching the driver has caused boot failures.
+            Any other value fails closed. DHCP still offers ipxe.efi.
+      ipxe_efi_full_sha256:
+        type: str
+        required: false
+        description:
+          - >-
+            Pinned sha256 of ipxeboot/x86_64/ipxe.efi from versions.yml.
+            stage-ipxe.yaml checks ipxe.efi against this pin when
+            ipxe_efi_build is full.
+      ipxe_efi_snponly_sha256:
+        type: str
+        required: false
+        description:
+          - >-
+            Pinned sha256 of ipxeboot/x86_64/snponly.efi from
+            versions.yml. stage-ipxe.yaml checks ipxe.efi against
+            this pin when ipxe_efi_build is snponly.
+      ipxe_efi_full_member:
+        type: str
+        required: false
+        description:
+          - >-
+            Archive member copied to ipxe.efi when ipxe_efi_build
+            is full. The pinned path is ipxeboot/x86_64/ipxe.efi.
+      ipxe_efi_snponly_member:
+        type: str
+        required: false
+        description:
+          - >-
+            Archive member copied to ipxe.efi when ipxe_efi_build
+            is snponly. The pinned path is ipxeboot/x86_64/snponly.efi.

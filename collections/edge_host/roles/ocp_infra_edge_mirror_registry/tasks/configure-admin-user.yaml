@@ -1,0 +1,19 @@
+- name: Hash the shared password for the OS admin account
+  ansible.builtin.set_fact:
+    _edge_mirror_registry_admin_password: "{{ _ocp_infra_edge_mirror_registry_password | password_hash('sha512') }}"
+  no_log: true
+
+- name: Add admin user
+  ansible.builtin.user:
+    name: "{{ ocp_infra_edge_mirror_registry_admin_username }}"
+    password: "{{ _edge_mirror_registry_admin_password }}"
+    update_password: on_create
+    state: present
+  no_log: true
+
+- name: Configure sudoers for admin user
+  community.general.sudoers:
+    name: admin-user
+    state: present
+    user: "{{ ocp_infra_edge_mirror_registry_admin_username }}"
+    commands: ALL

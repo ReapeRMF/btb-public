@@ -1,0 +1,10 @@
+- name: Check if image is already loaded
+  containers.podman.podman_image_info:
+    name: "{{ item.name }}"
+  register: image_exists
+
+- name: Load container image
+  containers.podman.podman_load:
+    input: "{{ item.storage_dir }}/{{ item.name }}.tar"
+  when:
+    - image_exists.images | length == 0

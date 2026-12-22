@@ -1,0 +1,334 @@
+---
+# Step 03: install the OpenShift cluster on bare metal (agent-based).
+#
+#   agent ISO -> boot nodes -> wait -> eject and unpublish ISO -> ocpadmin -> summary
+#
+# Runs on the edge host from Semaphore ("03 - Install OCP Cluster"), from
+# the ocp-install-runner (Airgap UI Install button), or by hand with no UI
+# and Semaphore off:
+#
+#   ansible-playbook -i <inventory> playbooks/ocp-cluster-install.yaml
+#
+# Every step is a standalone role and safe to re-run: a started or finished
+# install is never rebuilt or rebooted unless ocp_cluster_install_force=true.
+# Each step has a btb_install_step_<step>_enabled flag (default true) that
+# can be set in the inventory or a Semaphore environment, since the
+# Semaphore template does not allow --tags or -e overrides.
+# Inputs, knobs and the files it writes: docs/ocp-install.md.
+- name: Install the OpenShift cluster on bare metal
+  hosts: edge_mirror_registry
+  become: true
+  gather_facts: false
+  environment:
+    PATH: "/usr/local/bin:{{ lookup('env', 'PATH') }}"
+  vars:
+    # Fallbacks when the inventory has no ocp_cluster block. Override with
+    # the ocp_cluster_install_* variables in docs/ocp-install.md.
+    _ocp_install_default_stage_dir: /var/www/html/pub
+    _ocp_install_default_ui_workspace: /var/lib/ocp-metal-ui/ansible-workspace
+
+  tasks:
+    # Semaphore and the other step plays load these two files. They are
+    # optional here so the play also runs from a plain inventory.
+    - name: Find the site vars files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ [global_vars_file | default(''), edge_vars_file | default('')] | select | list }}"
+      register: _ocp_install_vars_files
+      tags: [always]
+
+    - name: Load the site vars files
+      ansible.builtin.include_vars:
+        file: "{{ item.stat.path }}"
+      loop: "{{ _ocp_install_vars_files.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+      tags: [always]
+
+    # The release comes from the version pins (group_vars/all/versions.yml
+    # on the edge host, pins/versions.yml in the repo), so a version bump
+    # moves the fallback paths with it. ocp_cluster_install_version wins.
+    - name: Work out the OpenShift release
+      ansible.builtin.set_fact:
+        _ocp_install_version: >-
+          {{ ocp_cluster_install_version
+             | default((openshift_releases | default([{}]) | first).version | default(''), true) | string }}
+        _ocp_install_cluster: "{{ ocp_cluster | default({}) }}"
+      tags: [always]
+
+    - name: Stop when the install dir cannot be worked out
+      ansible.builtin.assert:
+        that:
+          - _ocp_install_version | length > 0
+          - _ocp_install_version != 'latest'
+        fail_msg: >-
+          No install dir is set (ocp_cluster_install_dir or ocp_cluster.install_dir),
+          and the OpenShift release for the default path is
+          "{{ _ocp_install_version }}". Set ocp_cluster.install_dir and
+          ocp_cluster.installer_dir in the edge vars, or set
+          ocp_cluster_install_version to the release (for example 4.20.36).
+        quiet: true
+      when: >-
+        (ocp_cluster_install_dir is not defined and _ocp_install_cluster.install_dir is not defined)
+        or (ocp_cluster_install_installer_bin is not defined and _ocp_install_cluster.installer_dir is not defined)
+      tags: [always]
+
+    - name: Work out the install paths
+      ansible.builtin.set_fact:
+        _ocp_install_dir: >-
+          {{ ocp_cluster_install_dir | default(_cluster.install_dir | default(_default_installer_dir ~ '/install')) }}
+        _ocp_install_bin: >-
+          {{ ocp_cluster_install_installer_bin | default(
+             (_cluster.installer_dir | default(_default_installer_dir)) ~ '/openshift-install-fips') }}
+        _ocp_install_stage_dir: "{{ _cluster.agent_iso_stage_dir | default(_ocp_install_default_stage_dir) }}"
+        _ocp_install_ui_workspace: >-
+          {{ ocp_cluster_install_ui_workspace | default(_ocp_install_default_ui_workspace) }}
+        _ocp_install_edge_fqdn: >-
+          {{ (hostname ~ '.' ~ network.domain_name) if (hostname is defined and network is defined)
+             else inventory_hostname }}
+      vars:
+        _cluster: "{{ _ocp_install_cluster }}"
+        _default_installer_dir: "/opt/ocp/baremetal/{{ _ocp_install_version }}"
+      tags: [always]
+
+    # The Airgap UI writes the pair to <workspace>/cluster-install/ (the
+    # ocp-install-runner reads the same place).
+    - name: Find the config pair the Airgap UI wrote
+      ansible.builtin.stat:
+        path: "{{ _ocp_install_ui_workspace }}/cluster-install/{{ item }}"
+      loop:
+        - install-config.yaml
+        - agent-config.yaml
+      register: _ocp_install_ui_pair
+      tags: [always]
+
+    - name: Read the install state
+      ansible.builtin.stat:
+        path: "{{ _ocp_install_dir }}/.btb-install-complete.json"
+        get_checksum: false
+      register: _ocp_install_complete
+      tags: [always]
+
+    # The ISO URL is built from the stage dir under httpd's document root
+    # and httpd's port (8080 on the edge host; Quay owns port 80).
+    - name: Stop when the ISO URL cannot be worked out
+      ansible.builtin.assert:
+        that:
+          - _ocp_install_stage_dir is match('^/var/www/html(/|$)')
+        fail_msg: >-
+          The stage dir {{ _ocp_install_stage_dir }} is not under /var/www/html,
+          so the ISO URL for the BMCs cannot be derived. Set
+          ocp_cluster_install_iso_url to the URL httpd serves the ISO at.
+        quiet: true
+      when: ocp_cluster_install_iso_url is not defined
+      tags: [always]
+
+    # Config pair, most specific first:
+    #   ocp_cluster_install_source_dir (CLI -e, or the ocp-install-runner's run dir)
+    #   the Airgap UI workspace, when <workspace>/cluster-install holds both files
+    #   the install dir itself (step 02 renders there; .btb-src keeps a copy)
+    - name: Work out the source dir and ISO URL
+      ansible.builtin.set_fact:
+        _ocp_install_source_dir: >-
+          {{ ocp_cluster_install_source_dir | default(
+             (_ocp_install_ui_workspace ~ '/cluster-install')
+             if (_ocp_install_ui_pair.results | selectattr('stat.exists') | list | length == 2)
+             else _ocp_install_dir) }}
+        _ocp_install_publish_dir: >-
+          {{ ocp_cluster_install_publish_dir | default(_ocp_install_stage_dir ~ '/ocp-agent') }}
+        _ocp_install_iso_url: >-
+          {{ ocp_cluster_install_iso_url | default('http://' ~ (_ocp_install_edge_fqdn | trim)
+             ~ ':' ~ (ocp_cluster_install_http_port | default(pxe_http_port | default(8080))) ~ '/'
+             ~ (_ocp_install_stage_dir | regex_replace('^/var/www/html/?', ''))
+             ~ '/ocp-agent/agent.x86_64.iso') }}
+      tags: [always]
+
+    # The ocp-install-runner passes the UI inventory as a data file, never
+    # with -i: inventory vars are templated, so a UI-written value given to
+    # -i could run commands as root. It is parsed here in one expression,
+    # and only names and BMC addresses made of safe characters (no braces)
+    # are kept, so nothing from the file is ever templated.
+    - name: Read the UI node inventory
+      ansible.builtin.slurp:
+        src: "{{ ocp_cluster_install_node_inventory_file }}"
+      register: _ocp_install_ui_inventory
+      when: ocp_cluster_install_node_inventory_file is defined
+      tags: [always]
+
+    - name: Take the nodes from the UI inventory
+      ansible.builtin.set_fact:
+        _ocp_install_ui_nodes: >-
+          {%- set ns = namespace(ok=[], bad=0) -%}
+          {%- set inv = _ocp_install_ui_inventory.content | b64decode | from_yaml -%}
+          {%- set group = ((((inv if inv is mapping else {}).all | default({})).children | default({}))
+                           [ocp_cluster_install_ui_node_group | default('ocp')] | default({})) -%}
+          {%- set hosts = group.hosts | default({}) if group is mapping else {} -%}
+          {%- for name, host in (hosts if hosts is mapping else {}) | dictsort -%}
+          {%- set bmc = ((host if host is mapping else {}).bmc_address | default('') | string)
+                        | regex_replace('^https://', '') | regex_replace('/.*$', '') -%}
+          {%- if not (name | string) is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$') -%}
+          {%- set ns.bad = ns.bad + 1 -%}
+          {%- elif bmc | length > 0 and not bmc is match('^[A-Za-z0-9.:\[\]-]{1,255}$') -%}
+          {%- set ns.bad = ns.bad + 1 -%}
+          {%- elif bmc | length > 0 -%}
+          {%- set ns.ok = ns.ok + [{'name': name | string, 'bmc_address': bmc}] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ {'nodes': ns.ok, 'bad': ns.bad} }}
+      when: ocp_cluster_install_node_inventory_file is defined
+      tags: [always]
+
+    - name: Stop when the UI inventory has unsafe names or addresses
+      ansible.builtin.assert:
+        that:
+          - (_ocp_install_ui_nodes.bad | int) == 0
+        fail_msg: >-
+          {{ ocp_cluster_install_node_inventory_file }} has
+          {{ _ocp_install_ui_nodes.bad }} host(s) whose name or bmc_address is
+          not a plain host name or address. Fix them in the Airgap UI.
+        quiet: true
+      when: ocp_cluster_install_node_inventory_file is defined
+      tags: [always]
+
+    # Nodes for Redfish, most specific first: ocp_cluster_install_nodes,
+    # the UI inventory file, then ocp_cluster.nodes entries with bmc_address.
+    - name: Work out the nodes
+      ansible.builtin.set_fact:
+        _ocp_install_nodes: >-
+          {{ ocp_cluster_install_nodes | default(
+             _ocp_install_ui_nodes.nodes if ocp_cluster_install_node_inventory_file is defined
+             else (_ocp_install_cluster.nodes | default([]) | selectattr('bmc_address', 'defined') | list)) }}
+      tags: [always]
+
+    - name: Report the install inputs
+      ansible.builtin.debug:
+        msg:
+          - "Install dir: {{ _ocp_install_dir }}"
+          - "Config pair from: {{ _ocp_install_source_dir }}"
+          - "Installer: {{ _ocp_install_bin }}"
+          - "ISO URL for the BMCs: {{ _ocp_install_iso_url }}"
+          - "Node boot method: {{ ocp_cluster_node_boot_method | default('manual') }}"
+          - >-
+            Steps: {{ _steps | dict2items | selectattr('value') | map(attribute='key') | join(', ') }}
+            {{ ('(off: ' ~ (_steps | dict2items | rejectattr('value') | map(attribute='key') | join(', ')) ~ ')')
+               if (_steps | dict2items | rejectattr('value') | list) else '' }}
+      vars:
+        _steps:
+          iso: "{{ btb_install_step_iso_enabled | default(true) | bool }}"
+          boot: "{{ btb_install_step_boot_enabled | default(true) | bool }}"
+          wait: "{{ btb_install_step_wait_enabled | default(true) | bool }}"
+          eject: "{{ btb_install_step_eject_enabled | default(true) | bool }}"
+          ocpadmin: "{{ btb_install_step_ocpadmin_enabled | default(true) | bool }}"
+      tags: [always]
+
+    # Publishing is skipped once the install finished, so a re-run does not
+    # serve the ISO (and the credentials in it) again.
+    - name: Build the agent ISO
+      ansible.builtin.include_role:
+        name: ocp_cluster_agent_iso
+        apply:
+          tags: [ocp_cluster_agent_iso, iso]
+      vars:
+        ocp_cluster_agent_iso_install_dir: "{{ _ocp_install_dir }}"
+        ocp_cluster_agent_iso_source_dir: "{{ _ocp_install_source_dir }}"
+        ocp_cluster_agent_iso_installer_bin: "{{ _ocp_install_bin }}"
+        ocp_cluster_agent_iso_publish_enabled: >-
+          {{ (ocp_cluster_install_publish_iso | default(true) | bool) and not _ocp_install_complete.stat.exists }}
+        ocp_cluster_agent_iso_publish_dir: "{{ _ocp_install_publish_dir }}"
+      when: btb_install_step_iso_enabled | default(true) | bool
+      tags: [ocp_cluster_agent_iso, iso]
+
+    # The method and the shared iLO account come from the inventory and the
+    # vault: ocp_cluster_node_boot_method, _bmc_username, _bmc_password.
+    - name: Boot the nodes from the agent ISO
+      ansible.builtin.include_role:
+        name: ocp_cluster_node_boot
+        apply:
+          tags: [ocp_cluster_node_boot, node_boot]
+      vars:
+        ocp_cluster_node_boot_install_dir: "{{ _ocp_install_dir }}"
+        ocp_cluster_node_boot_iso_url: "{{ _ocp_install_iso_url }}"
+        ocp_cluster_node_boot_nodes: "{{ _ocp_install_nodes }}"
+        ocp_cluster_node_boot_action: boot
+      when: btb_install_step_boot_enabled | default(true) | bool
+      tags: [ocp_cluster_node_boot, node_boot]
+
+    - name: Wait for the install to finish
+      ansible.builtin.include_role:
+        name: ocp_cluster_install_wait
+        apply:
+          tags: [ocp_cluster_install_wait, install_wait]
+      vars:
+        ocp_cluster_install_wait_install_dir: "{{ _ocp_install_dir }}"
+        ocp_cluster_install_wait_installer_bin: "{{ _ocp_install_bin }}"
+      when: btb_install_step_wait_enabled | default(true) | bool
+      tags: [ocp_cluster_install_wait, install_wait]
+
+    - name: Read the install state after the wait
+      ansible.builtin.stat:
+        path: "{{ _ocp_install_dir }}/.btb-install-complete.json"
+        get_checksum: false
+      register: _ocp_install_complete_after
+      tags: [always]
+
+    # Eject and unpublish only once the install finished: the nodes no
+    # longer need the ISO.
+    - name: Eject the agent ISO
+      ansible.builtin.include_role:
+        name: ocp_cluster_node_boot
+        apply:
+          tags: [ocp_cluster_node_boot, node_boot]
+      vars:
+        ocp_cluster_node_boot_install_dir: "{{ _ocp_install_dir }}"
+        ocp_cluster_node_boot_iso_url: "{{ _ocp_install_iso_url }}"
+        ocp_cluster_node_boot_nodes: "{{ _ocp_install_nodes }}"
+        ocp_cluster_node_boot_action: eject
+      when:
+        - btb_install_step_eject_enabled | default(true) | bool
+        - _ocp_install_complete_after.stat.exists
+        - (ocp_cluster_node_boot_method | default('manual')) == 'redfish_virtual_media'
+      tags: [ocp_cluster_node_boot, node_boot]
+
+    - name: Stop serving the agent ISO
+      ansible.builtin.include_role:
+        name: ocp_cluster_agent_iso
+        tasks_from: unpublish
+        apply:
+          tags: [ocp_cluster_agent_iso, iso]
+      vars:
+        ocp_cluster_agent_iso_publish_dir: "{{ _ocp_install_publish_dir }}"
+      when:
+        - btb_install_step_eject_enabled | default(true) | bool
+        - _ocp_install_complete_after.stat.exists
+      tags: [ocp_cluster_agent_iso, iso]
+
+    # On by default (the maintainer, Dec 9 2026). btb_install_step_ocpadmin_enabled
+    # is the one switch here; flipping the default is this one line. The
+    # role's own ocp_cluster_admin_user_enabled still turns its tasks off.
+    - name: Decide whether the ocpadmin step runs
+      ansible.builtin.set_fact:
+        _ocp_install_admin_enabled: "{{ btb_install_step_ocpadmin_enabled | default(true) | bool }}"
+      tags: [always]
+
+    - name: Create the ocpadmin cluster-admin user
+      ansible.builtin.include_role:
+        name: ocp_cluster_admin_user
+        apply:
+          tags: [ocp_cluster_admin_user, admin_user]
+      vars:
+        ocp_cluster_admin_user_ocp_install_dir: "{{ _ocp_install_dir }}"
+      when: _ocp_install_admin_enabled | bool
+      tags: [ocp_cluster_admin_user, admin_user]
+
+    - name: Summarize the cluster
+      ansible.builtin.debug:
+        msg: >-
+          {{ ['Console: ' ~ (ocp_cluster_install_wait_console_url | default('unknown')),
+              'API: ' ~ (ocp_cluster_install_wait_api_url | default('unknown'))]
+             + (['Login: ' ~ (ocp_cluster_admin_user_name | default('ocpadmin'))
+                 ~ ' with the shared edge password (not shown)']
+                if (_ocp_install_admin_enabled | bool and ocp_cluster_admin_user_enabled | default(true) | bool)
+                else [])
+             + ['Break-glass: kubeadmin, password in ' ~ _ocp_install_dir ~ '/auth/kubeadmin-password (sudo cat)',
+                'kubeconfig: ' ~ _ocp_install_dir ~ '/auth/kubeconfig (root only, 0600)'] }}
+      tags: [always]

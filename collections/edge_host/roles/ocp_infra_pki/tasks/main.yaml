@@ -1,0 +1,23 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Generate private key
+  import_tasks: pki-generate-key.yaml
+  when: ocp_infra_pki_key_generate is true
+  tags:
+    - PKI
+    - pki
+
+- name: Generate Certificate Signing Request
+  import_tasks: pki-generate-csr.yaml
+  when: ocp_infra_pki_csr_generate is true
+  tags:
+    - PKI
+    - pki
+
+- name: Self-sign Certificate Signing Request
+  import_tasks: pki-self-sign-csr.yaml
+  when: ocp_infra_pki_csr_self_sign is true
+  tags:
+    - PKI
+    - pki

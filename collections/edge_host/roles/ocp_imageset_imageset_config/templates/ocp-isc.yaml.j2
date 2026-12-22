@@ -1,0 +1,23 @@
+apiVersion: mirror.openshift.io/v2alpha1
+kind: ImageSetConfiguration
+mirror:
+  platform:
+    channels:
+{% for channel in ocp_imageset_imageset_config_ocp_imageset_config_platform.channels %}
+      - name: {{ channel.name }}
+        minVersion: {{ channel.minVersion }}
+        maxVersion: {{ channel.maxVersion }}
+{% endfor %}
+    graph: {{ ocp_imageset_imageset_config_ocp_imageset_config_platform.graph }}
+  operators:
+{% for catalog in ocp_imageset_imageset_config_ocp_imageset_config_operators %}
+    - catalog: {{ catalog.catalog }}
+      packages:
+{% for package in catalog.packages %}
+        - name: {{ package.name }}
+          channels:
+{% for channel in package.channels %}
+            - name: {{ channel.name }}
+{% endfor %}
+{% endfor %}
+{% endfor %}

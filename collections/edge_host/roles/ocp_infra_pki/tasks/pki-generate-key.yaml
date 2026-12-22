@@ -1,0 +1,16 @@
+- name: Create the staging directory
+  ansible.builtin.file:
+    path: "{{ ocp_infra_pki_key_staging_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Generate private key
+  community.crypto.openssl_privatekey:
+    path: "{{ ocp_infra_pki_key_staging_dir }}/{{ ocp_infra_pki_key_filename }}"
+    type: "{{ ocp_infra_pki_key_type }}"
+    size: "{{ ocp_infra_pki_key_size }}"
+    owner: "{{ ocp_infra_pki_key_owner }}"
+    group: "{{ ocp_infra_pki_key_group }}"
+    mode: "{{ ocp_infra_pki_key_mode }}"

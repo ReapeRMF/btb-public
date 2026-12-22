@@ -1,0 +1,25 @@
+apiVersion: v1beta1
+kind: AgentConfig
+metadata:
+  name: {{ ocp_cluster_pre_install_ocp_cluster_name }}
+rendezvousIP: {{ ocp_cluster_pre_install_rendezvous_ip }}
+{% if ocp_cluster_pre_install_ntp_sources | default([]) | length > 0 %}
+additionalNTPSources:
+{% for source in ocp_cluster_pre_install_ntp_sources %}
+- {{ source }}
+{% endfor %}
+{% endif %}
+hosts:
+{% for host in ocp_cluster_pre_install_ocp_nodes %}
+  - hostname: {{ host.hostname }}
+    role: {{ host.role }}
+    interfaces:
+{% for iface in host.interfaces %}
+      - name: {{ iface.name }}
+        macAddress: "{{ iface.macAddress }}"
+{% endfor %}
+    rootDeviceHints:
+      serialNumber: "{{ host.root_device_hints.serialNumber }}"
+    networkConfig:
+{{ host.network_config | to_nice_yaml(indent=2) | indent(6, true) }}
+{% endfor %}

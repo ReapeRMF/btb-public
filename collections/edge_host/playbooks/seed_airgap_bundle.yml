@@ -1,0 +1,428 @@
+---
+# Marked for removal once the edge install works. Do not delete it before then.
+# This connected build is not the kickstart path. Its manifest still sets
+# firewall_driver=firewalld and it packs the container-network role.
+# Legacy connected build. The supported image build is Build the Builder:
+#   ./btb playbooks/build_images.yml
+# This play still runs when called directly. Image recipes live in that
+# repository. Writes $AIRGAP_PAYLOAD or $HOME/airgap_payload, and that
+# path plus .tar.gz. The offline deploy play is separate.
+- name: seed_Build the air-gap payload on a connected machine
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: true
+
+  vars:
+    # One directory for the connected build and the offline install.
+    # Set AIRGAP_PAYLOAD to put it somewhere else. The tar beside it is
+    # what you carry to the next environment.
+    airgap_payload_dir: "{{ lookup('env', 'AIRGAP_PAYLOAD') | default(lookup('env', 'HOME') ~ '/airgap_payload', true) }}"  # yamllint disable-line rule:line-length
+    airgap_payload_archive: "{{ airgap_payload_dir }}.tar.gz"
+    # Git roles live beside legacy-ansible-playbooks.
+    _roles_source_dir: "{{ playbook_dir }}/../../roles"
+    _btb_root: "{{ lookup('env', 'BTB_ROOT') | default(lookup('env', 'HOME') ~ '/build-the-builder', true) }}"
+    # checkout that contains airgap-build-bundle.sh. container/seed_build.sh
+    # finds it and passes this. Four directories up from this playbook is
+    # the parent of git-repos when the tree is git-repos/ansible.
+    _airgap_ui_dir: "{{ lookup('env', 'AIRGAP_UI_DIR') | default((playbook_dir | dirname | dirname | dirname | dirname) ~ '/airgap-ui', true) }}"  # yamllint disable-line rule:line-length
+    # Collection pins: host_collections in pins/catalog.yml, three
+    # directories above this playbook in a checkout. Pass -e
+    # seed_pins_catalog=<path> when the playbook runs without the repo.
+    seed_pins_catalog: "{{ playbook_dir }}/../../../pins/catalog.yml"
+    # Galaxy download base. <namespace>-<name>-<version>.tar.gz follows it.
+    seed_galaxy_download_url: https://galaxy.ansible.com/download
+
+  tasks:
+    - name: Require hw_collector_enabled and ocp_metal_ui_enabled to be booleans
+      ansible.builtin.assert:
+        that:
+          - item.value | string | lower in ['true', 'false', 'yes', 'no']
+        fail_msg: >-
+          {{ item.name }} must be true or false.
+          A typo, null, or empty string is rejected so the component
+          is not silently disabled. Got {{ item.value }}.
+      loop:
+        - name: hw_collector_enabled
+          value: "{{ hw_collector_enabled }}"
+        - name: ocp_metal_ui_enabled
+          value: "{{ ocp_metal_ui_enabled }}"
+
+    # Stop before any download. A missing Containerfile used to show up
+    # only after the DVD ISO and the RPM download.
+    - name: seed_Fail if the IPA builder or collector Containerfile is missing
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: >-
+        {{
+          [
+            _btb_root ~ '/build/ipa-builder/Containerfile',
+            _btb_root ~ '/build/hw-interrogator/Containerfile',
+          ]
+          if (hw_collector_enabled | bool)
+          else []
+        }}
+      failed_when: not stat.exists
+
+    - name: seed_Fail if the metal UI build or deploy script is missing
+      ansible.builtin.stat:
+        path: "{{ _airgap_ui_dir }}/{{ item }}"
+      loop:
+        - airgap-build-bundle.sh
+        - airgap-deploy-bundle.sh
+      failed_when: not stat.exists
+      when: ocp_metal_ui_enabled | bool
+
+    # The download task below skips the file when it already exists.
+    # This stat only records that. The ISO is several gigabytes.
+    - name: seed_Check for an existing CentOS ISO in the payload
+      ansible.builtin.stat:
+        path: "{{ airgap_payload_dir }}/CentOS-Stream-9-latest-x86_64-dvd1.iso"
+      register: iso_stat
+
+    # Drop the pieces this play rebuilds. Leave the ISO. Certs, the UI
+    # deploy script, and manifest.yml are rewritten later in the play.
+    - name: seed_Remove previous collections, RPMs, iPXE files, and images
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ airgap_payload_dir }}/ansible_collections"
+        - "{{ airgap_payload_dir }}/rpm_packages"
+        - "{{ airgap_payload_dir }}/ipxe_binaries"
+        - "{{ airgap_payload_dir }}/container_images"
+
+    - name: seed_Create the payload directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ airgap_payload_dir }}"
+        - "{{ airgap_payload_dir }}/ansible_collections"
+        - "{{ airgap_payload_dir }}/rpm_packages"
+        - "{{ airgap_payload_dir }}/ipxe_binaries"
+        - "{{ airgap_payload_dir }}/container_images"
+
+    # The CentOS DVD feeds the IPA builder for the hw-interrogator image.
+    # Podman, firewalld, and the collections download below stay: those
+    # are not collector-only.
+    - name: seed_Download the CentOS Stream 9 DVD ISO
+      when: hw_collector_enabled | bool
+      ansible.builtin.command: >
+        curl -L -o "{{ airgap_payload_dir }}/CentOS-Stream-9-latest-x86_64-dvd1.iso"
+        https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/iso/CentOS-Stream-9-latest-x86_64-dvd1.iso
+      args:
+        creates: "{{ airgap_payload_dir }}/CentOS-Stream-9-latest-x86_64-dvd1.iso"
+
+    # firewalld is in this set on purpose. Podman publishes container
+    # ports with DNAT, which skips firewalld, unless the container
+    # engine uses the firewalld driver. The container-network role
+    # sets that driver on genesis. IPMI tools are for the in-band check.
+    - name: seed_Download podman, firewalld, and IPMI RPMs and their dependencies
+      ansible.builtin.command: >
+        dnf download --resolve --alldeps --destdir="{{ airgap_payload_dir }}/rpm_packages" -y ipmitool OpenIPMI podman
+        firewalld policycoreutils-python-utils
+      changed_when: true
+
+    # The seed keeps both UEFI members under ipxeboot/. It does not
+    # write ipxe.efi. The edge sets ipxe_efi_build per host or group
+    # in host_vars or group_vars. The role default is snponly, the
+    # firmware SNP driver. full is opt-in where SNP misbehaves.
+    # Switching the driver has caused boot failures. BIOS ipxe.pxe is
+    # still copied here. See
+    # docs/adr/0002-ipxe-versioned-release-binaries.md.
+    # The edge copies ipxe.pxe and the selected UEFI member into the
+    # TFTP root and the HTTP directory and checks the pins again.
+    # DHCP offers ipxe.pxe and ipxe.efi from the TFTP root.
+    # manifest.yml still lists the UI and collector archives. Changing
+    # that file when a flag is false is a kickstart follow-up.
+    # The archive stays at ipxe_binaries/ipxeboot-<ipxe_version>.tar.gz.
+    # A file already at that path with the pinned sha256 is not downloaded.
+    # The extracted ipxeboot/ tree stays beside ipxe.pxe. There is no
+    # flat ipxe.efi in this payload. The edge copies one member.
+    # Set ipxe_archive_mirror_url to fetch the same archive from another URL.
+    # Check mode asserts the pins. It downloads only when the payload
+    # directory already exists, and it does not extract.
+    - name: Require ipxe_efi_build to be full or snponly
+      when: hw_collector_enabled | bool
+      ansible.builtin.assert:
+        that:
+          - ipxe_efi_build | default('snponly') in ['full', 'snponly']
+        fail_msg: >-
+          ipxe_efi_build must be full or snponly. The default is snponly.
+          full is opt-in and stages ipxeboot/x86_64/ipxe.efi.
+          snponly stages ipxeboot/x86_64/snponly.efi (the firmware SNP
+          driver). {{ ipxe_efi_build | default('unset', true) }} was refused.
+          ipxe.efi was not staged.
+
+    - name: Require the pinned iPXE version, URL, and SHA256 digests
+      when: hw_collector_enabled | bool
+      ansible.builtin.assert:
+        that:
+          - ipxe_version | default('') is match('^[A-Za-z0-9._-]+$')
+          - >-
+            ipxe_archive_url == 'https://github.com/ipxe/ipxe/releases/download/'
+            ~ ipxe_version ~ '/ipxeboot.tar.gz'
+          - ipxe_archive_sha256 is match('^[0-9a-fA-F]{64}$')
+          - ipxe_pxe_sha256 is match('^[0-9a-fA-F]{64}$')
+          - ipxe_efi_full_sha256 is match('^[0-9a-fA-F]{64}$')
+          - ipxe_efi_snponly_sha256 is match('^[0-9a-fA-F]{64}$')
+          - ipxe_pxe_archive_member is match('^ipxeboot/[A-Za-z0-9._/-]+$')
+          - ipxe_efi_full_member is match('^ipxeboot/[A-Za-z0-9._/-]+$')
+          - ipxe_efi_snponly_member is match('^ipxeboot/[A-Za-z0-9._/-]+$')
+          - "'..' not in ipxe_pxe_archive_member"
+          - "'..' not in ipxe_efi_full_member"
+          - "'..' not in ipxe_efi_snponly_member"
+        fail_msg: >-
+          iPXE download needs ipxe_version, an archive URL built from
+          that version, and sha256 pins from versions.yml.
+          The archive was not downloaded.
+
+    - name: seed_Stat the iPXE payload directory
+      when: hw_collector_enabled | bool
+      ansible.builtin.stat:
+        path: "{{ airgap_payload_dir }}/ipxe_binaries"
+      register: ipxe_bin_dir
+
+    - name: seed_Download the iPXE release archive
+      when:
+        - hw_collector_enabled | bool
+        - not ansible_check_mode or (ipxe_bin_dir.stat.isdir | default(false))
+      ansible.builtin.get_url:
+        url: "{{ ipxe_archive_mirror_url | default(ipxe_archive_url, true) }}"
+        dest: "{{ airgap_payload_dir }}/ipxe_binaries/ipxeboot-{{ ipxe_version }}.tar.gz"
+        mode: "0644"
+        checksum: "sha256:{{ ipxe_archive_sha256 }}"
+
+    - name: seed_Extract the pinned iPXE BIOS and UEFI members
+      when:
+        - hw_collector_enabled | bool
+        - not ansible_check_mode
+      ansible.builtin.unarchive:
+        src: "{{ airgap_payload_dir }}/ipxe_binaries/ipxeboot-{{ ipxe_version }}.tar.gz"
+        dest: "{{ airgap_payload_dir }}/ipxe_binaries"
+        remote_src: true
+        include:
+          - "{{ ipxe_pxe_archive_member }}"
+          - "{{ ipxe_efi_full_member }}"
+          - "{{ ipxe_efi_snponly_member }}"
+
+    # Both UEFI member pins are checked on every run. A bad full pin
+    # stops a default seed. That is intended.
+    - name: seed_Checksum the iPXE members before staging
+      when:
+        - hw_collector_enabled | bool
+        - not ansible_check_mode
+      ansible.builtin.stat:
+        path: "{{ airgap_payload_dir }}/ipxe_binaries/{{ item.src }}"
+        checksum_algorithm: sha256
+      loop:
+        - src: "{{ ipxe_pxe_archive_member }}"
+          sha256: "{{ ipxe_pxe_sha256 }}"
+        - src: "{{ ipxe_efi_full_member }}"
+          sha256: "{{ ipxe_efi_full_sha256 }}"
+        - src: "{{ ipxe_efi_snponly_member }}"
+          sha256: "{{ ipxe_efi_snponly_sha256 }}"
+      loop_control:
+        label: "{{ item.src }}"
+      register: ipxe_member_bins
+
+    - name: seed_Refuse an iPXE member whose sha256 does not match the pin
+      when:
+        - hw_collector_enabled | bool
+        - not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.checksum == item.item.sha256
+        fail_msg: >-
+          {{ item.item.src }} sha256 does not match versions.yml.
+          The binary was not staged.
+      loop: "{{ ipxe_member_bins.results }}"
+      loop_control:
+        label: "{{ item.item.src }}"
+
+    - name: seed_Stage ipxe.pxe from the release archive
+      when:
+        - hw_collector_enabled | bool
+        - not ansible_check_mode
+      ansible.builtin.copy:
+        src: "{{ airgap_payload_dir }}/ipxe_binaries/{{ ipxe_pxe_archive_member }}"
+        dest: "{{ airgap_payload_dir }}/ipxe_binaries/ipxe.pxe"
+        mode: "0644"
+        remote_src: true
+
+    # These tarballs are the host_collections pins in pins/catalog.yml,
+    # the same list the drive copies to html/pub/ansible/collections for
+    # the kickstart edge. This legacy seed stages them so that
+    # deploy_airgap_bastion.yml can install them on genesis with
+    # ansible-galaxy --offline. Version plus sha256, fail closed on a
+    # mismatch. The pins are read into _seed_catalog so the catalog does
+    # not override inventory variables.
+    - name: seed_Find the collection pins
+      ansible.builtin.stat:
+        path: "{{ seed_pins_catalog }}"
+      register: _seed_catalog_stat
+
+    - name: seed_Require pins/catalog.yml beside this playbook
+      ansible.builtin.assert:
+        that:
+          - _seed_catalog_stat.stat.exists
+        fail_msg: >-
+          {{ seed_pins_catalog }} was not found. Run this seed from a
+          build-the-builder checkout, or pass -e seed_pins_catalog=<path>
+          to a copy of pins/catalog.yml.
+
+    - name: seed_Load the collection pins
+      ansible.builtin.include_vars:
+        file: "{{ seed_pins_catalog }}"
+        name: _seed_catalog
+
+    - name: seed_Require pinned collection artifacts
+      ansible.builtin.assert:
+        that:
+          - _seed_catalog.host_collections | default([]) | length > 0
+          - (item.namespace | default('')) | length > 0
+          - (item.name | default('')) | length > 0
+          - (item.version | default('')) | length > 0
+          - (item.sha256 | default('')) is match('^[0-9a-fA-F]{64}$')
+          - (seed_galaxy_download_url | default('')) is match('^https://')
+        fail_msg: >-
+          host_collections pin for {{ item.namespace | default('?') }}.{{ item.name | default('?') }}
+          is missing a version or a 64-character sha256 in pins/catalog.yml,
+          or seed_galaxy_download_url is not an https URL.
+      loop: "{{ _seed_catalog.host_collections | default([]) }}"
+      loop_control:
+        label: "{{ item.namespace | default('?') }}.{{ item.name | default('?') }}"
+
+    - name: seed_Download the pinned collection tarballs
+      ansible.builtin.get_url:
+        url: >-
+          {{ seed_galaxy_download_url }}/{{ item.namespace }}-{{ item.name }}-{{ item.version }}.tar.gz
+        dest: >-
+          {{ airgap_payload_dir }}/ansible_collections/{{ item.namespace }}-{{ item.name }}-{{ item.version }}.tar.gz
+        checksum: "sha256:{{ item.sha256 }}"
+        mode: "0644"
+      loop: "{{ _seed_catalog.host_collections }}"
+      loop_control:
+        label: "{{ item.namespace }}.{{ item.name }}:{{ item.version }}"
+
+    # Builds the image only. The discovery ramdisk is a later play.
+    - name: seed_Build the IPA builder image local/ipa-builder:latest
+      ansible.builtin.command:
+        argv:
+          - podman
+          - build
+          - --tag
+          - local/ipa-builder:latest
+          - --file
+          - "{{ _btb_root }}/build/ipa-builder/Containerfile"
+          - "{{ _btb_root }}/build/ipa-builder"
+      changed_when: true
+      when: hw_collector_enabled | bool
+
+    # Separate images. The script does not start them. Quay, Redis,
+    # and PostgreSQL are not built here. They stay on the OCP_INSTALL media.
+    - name: seed_Build the BIND, DHCP, and TFTP images and save their tars
+      ansible.builtin.command:
+        argv:
+          - "{{ _btb_root }}/build/services/seed_build-services.sh"
+          - --output
+          - "{{ airgap_payload_dir }}/container_images"
+      changed_when: true
+
+    - name: seed_Leave the hw-interrogator bundle to Build the Builder
+      when: hw_collector_enabled | bool
+      ansible.builtin.debug:
+        msg: >-
+          The collector image is the hw-interrogator bundle. Build it with
+          ./btb playbooks/build_discovery_image.yml from {{ _btb_root }} after the
+          CentOS Stream 9 tree and the IPA builder image exist. This play
+          does not build it.
+
+    - name: seed_Save the IPA builder image into the payload
+      ansible.builtin.command: >
+        podman save local/ipa-builder:latest -o "{{ airgap_payload_dir }}/container_images/ipa-builder-latest.tar"
+      changed_when: true
+      when: hw_collector_enabled | bool
+
+    # Needs npm. Writes the tar under container_images. Does not start the UI.
+    - name: seed_Build the metal UI image into the payload
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ _airgap_ui_dir }}/airgap-build-bundle.sh"
+          - --output
+          - "{{ airgap_payload_dir }}/container_images/ocp-metal-ui-engine-bundle.tar"
+      changed_when: true
+      when: ocp_metal_ui_enabled | bool
+
+    - name: seed_Copy airgap-deploy-bundle.sh into the payload
+      ansible.builtin.copy:
+        src: "{{ _airgap_ui_dir }}/airgap-deploy-bundle.sh"
+        dest: "{{ airgap_payload_dir }}/airgap-deploy-bundle.sh"
+        mode: "0755"
+      when: ocp_metal_ui_enabled | bool
+
+    # Copied into the payload because genesis may not have this git tree.
+    # deploy_airgap_bastion.yml applies it so podman and firewalld agree.
+    - name: seed_Copy the container-network role into the payload
+      ansible.builtin.copy:
+        src: "{{ _roles_source_dir }}/ocp_infra_container_network/"
+        dest: "{{ airgap_payload_dir }}/roles/ocp_infra_container_network/"
+        mode: preserve
+
+    - name: seed_Copy the metal UI role into the payload
+      ansible.builtin.copy:
+        src: "{{ _roles_source_dir }}/ocp_infra_metal_ui/"
+        dest: "{{ airgap_payload_dir }}/roles/ocp_infra_metal_ui/"
+        mode: preserve
+      when: ocp_metal_ui_enabled | bool
+
+    - name: seed_Write manifest.yml for the payload
+      ansible.builtin.copy:
+        dest: "{{ airgap_payload_dir }}/manifest.yml"
+        mode: "0644"
+        content: |
+          payload_format: 1
+          firewall_driver: firewalld
+          zone: public
+          images:
+            - container_images/bind-latest.tar
+            - container_images/dhcp-latest.tar
+            - container_images/tftp-latest.tar
+            - container_images/hw-collector-latest.tar
+            - container_images/ipa-builder-latest.tar
+            - container_images/ocp-metal-ui-engine-bundle.tar
+          ui_image: container_images/ocp-metal-ui-engine-bundle.tar
+          ui_deploy: roles/ocp_infra_metal_ui
+          certificates:
+            - certs/quay-ssl.cert
+            - certs/quay-ca-cert.pem
+            - certs/ca-cert.pem
+          vault_secrets:
+            - secrets/quay-ssl.key
+          host_network_services:
+            - dns
+            - dhcp
+            - tftp
+            - ntp
+          published_ports:
+            - 80/tcp
+            - 443/tcp
+            - 5432/tcp
+            - 6379/tcp
+          closed_ports:
+            - 3306/tcp
+          reserved_host_ports:
+            - 8008/tcp
+            - 3003/tcp
+            - 5000/tcp
+            - 8080/tcp
+            - 8081/tcp
+
+    - name: seed_Pack the payload directory into a tar.gz
+      ansible.builtin.command: >
+        tar -czf "{{ airgap_payload_archive }}" -C "{{ airgap_payload_dir }}" .
+      changed_when: true

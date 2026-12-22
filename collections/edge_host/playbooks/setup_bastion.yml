@@ -1,0 +1,90 @@
+---
+# setup_bastion.yml
+# One playbook to set up genesis for hardware discovery.
+# Run this after you have prepared the offline artifacts.
+
+- name: Set up genesis for PXE Hardware Discovery
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  vars:
+    airgap_staging_dir: "{{ lookup('env', 'HOME') }}/ansible/airgap_payload"
+
+  # --- AUTOMATED AND REPEATABLE MOUNT POINT CONFIGURATION ---
+  pre_tasks:
+    - name: Require hw_collector_enabled to be a boolean
+      ansible.builtin.assert:
+        that:
+          - hw_collector_enabled | string | lower in ['true', 'false', 'yes', 'no']
+        fail_msg: >-
+          hw_collector_enabled must be true or false.
+          A typo, null, or empty string is rejected so the collector
+          is not silently disabled. Got {{ hw_collector_enabled }}.
+
+    - name: Skip hardware discovery setup when the collector is disabled
+      when: not (hw_collector_enabled | bool)
+      ansible.builtin.debug:
+        msg: >-
+          hw_collector_enabled is false, so setup_bastion does not
+          mount the ISO or start the collector. BIND, DHCP, and TFTP
+          stay on edge-mirror-registry.yaml and hw_process_discovered.yml.
+
+    - name: Prepare local media when the hardware collector is enabled
+      when: hw_collector_enabled | bool
+      block:
+        - name: Ensure target local repository mount directory exists
+          ansible.builtin.file:
+            path: "/mnt/localrepo"
+            state: directory
+            mode: '0755'
+
+        - name: Dynamically search for the CentOS ISO payload in staging
+          ansible.builtin.find:
+            paths: "{{ airgap_staging_dir }}"
+            patterns: "*.iso"
+          register: found_iso
+          become: false # Read as the executing user before escalation
+
+        - name: Ensure CentOS Stream ISO is loop-mounted to the filesystem
+          ansible.posix.mount:
+            path: "/mnt/localrepo"
+            src: "{{ item.path }}"
+            fstype: iso9660
+            opts: "loop,ro"
+            state: mounted
+          loop: "{{ found_iso.files }}"
+          when: found_iso.matched > 0
+
+  roles:
+    - role: hw_discovery
+      when: hw_collector_enabled | bool
+    - role: hw_collector
+      when: hw_collector_enabled | bool
+
+  post_tasks:
+    # This play does not start DNS or DHCP. ocp_infra_isc_dhcpd writes
+    # dhcpd.conf later from the UI inventory. This play only publishes
+    # the iPXE menu those clients request.
+    - name: Deploy the iPXE boot menu
+      when: hw_collector_enabled | bool
+      ansible.builtin.include_role:
+        name: hw_discovery
+        tasks_from: deploy_ipxe_menu.yml
+
+    - name: Show what setup_bastion configured
+      when: hw_collector_enabled | bool
+      ansible.builtin.debug:
+        msg: |
+          setup_bastion finished.
+
+          The discovery ramdisk is already on the install drive. This play
+          does not build it. hw_discovery builds it only when build_ipa_image
+          is true, which Build the Builder sets.
+          hw_collector listens on port {{ collector_port }} and forwards to {{ collector_builder_api_url }}.
+
+          Cluster DNS, DHCP, and TFTP are not started here. Generate the
+          Ansible files in the UI, then run hw_process_discovered.yml.
+
+          Check the collector:
+            curl --fail http://127.0.0.1:{{ collector_port }}/healthz

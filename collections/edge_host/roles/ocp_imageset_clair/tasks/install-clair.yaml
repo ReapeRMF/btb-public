@@ -1,0 +1,80 @@
+- name: Install podman
+  ansible.builtin.dnf:
+   name: podman
+   state: installed
+
+- name: Create the Clair DB directory
+  ansible.builtin.file:
+   name: "{{ ocp_imageset_clair_local_db_dir }}"
+   owner: root
+   group: root
+   mode: "0755"
+   state: directory
+
+- name: Set ACL on Clair DB directory
+  ansible.posix.acl:
+   path: "{{ ocp_imageset_clair_local_db_dir }}"
+   entity: 26
+   etype: user
+   permissions: -wx
+   state: present
+
+# Authentication required for remote image pull
+- name: Create and run Clair DB container
+  containers.podman.podman_container:
+   authfile: "{{ ocp_imageset_clair_podman_authfile }}"
+   name: "{{ ocp_imageset_clair_db_container_name }}"
+   image: "{{ ocp_imageset_clair_db_container_image }}"
+   state: started
+   generate_systemd:
+    path: /etc/systemd/system/
+   ports:
+    - "5433:5432"
+   env:
+    POSTGRESQL_USER: "{{ ocp_imageset_clair_db_username }}"
+    POSTGRESQL_PASSWORD: "{{ ocp_imageset_clair_db_password }}"
+    POSTGRESQL_DATABASE: "{{ ocp_imageset_clair_db }}"
+    POSTGRESQL_ADMIN_PASSWORD: "{{ ocp_imageset_clair_db_admin_password }}"
+   volumes:
+    - "{{ ocp_imageset_clair_local_db_dir }}:/var/lib/pgsql/data:Z"
+  when: ocp_imageset_clair_db_container_local_image is false
+  no_log: true
+
+# Authentication not required for local image load
+- name: Create and run Clair DB container
+  containers.podman.podman_container:
+   name: "{{ ocp_imageset_clair_db_container_name }}"
+   image: "{{ ocp_imageset_clair_db_container_image }}"
+   state: started
+   generate_systemd:
+    path: /etc/systemd/system/
+   ports:
+    - "5433:5432"
+   env:
+    POSTGRESQL_USER: "{{ ocp_imageset_clair_db_username }}"
+    POSTGRESQL_PASSWORD: "{{ ocp_imageset_clair_db_password }}"
+    POSTGRESQL_DATABASE: "{{ ocp_imageset_clair_db }}"
+    POSTGRESQL_ADMIN_PASSWORD: "{{ ocp_imageset_clair_db_admin_password }}"
+   volumes:
+    - "{{ ocp_imageset_clair_local_db_dir }}:/var/lib/pgsql/data:Z"
+  when: ocp_imageset_clair_db_container_local_image is true
+  no_log: true
+
+- name: Configure systemd service for Clair DB container
+  ansible.builtin.systemd_service:
+   name: "container-{{ ocp_imageset_clair_db_container_name }}"
+   state: started
+   enabled: true
+   daemon_reload: true
+
+- name: Pause to allow the Clair DB container to initialize
+  ansible.builtin.pause:
+   minutes: 1
+
+- name: Enable uuid-ossp module in Clair DB
+  ansible.builtin.shell:
+# phase 1 does not reflow this existing block
+# yamllint disable rule:line-length rule:indentation rule:comments
+   cmd: |
+    podman exec -i postgresql-clair /bin/bash -c 'echo "CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\"" | psql -d clair -U postgres'
+# yamllint enable rule:line-length rule:indentation rule:comments

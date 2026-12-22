@@ -1,0 +1,126 @@
+- name: Install Git
+  ansible.builtin.package:
+    name: git
+    state: present
+
+- name: Install Python3
+  ansible.builtin.package:
+    name: python3
+    state: present
+
+- name: Require the Semaphore OS user password hash
+  when: semaphore_enabled | bool
+  ansible.builtin.assert:
+    that:
+      - vault_semaphore_os_user_password_hash is defined
+      - vault_semaphore_os_user_password_hash is match('^\$6\$')
+    fail_msg: >-
+      The Semaphore OS user password hash is missing.
+      Set vault_semaphore_os_user_password_hash from the edge vault
+      file group_vars/all/vault_semaphore.yml.
+      It must be defined and be a sha512-crypt hash. There is no default.
+      This check runs only when semaphore_enabled is true.
+  tags:
+    - semaphore_os_user
+
+- name: Create Semaphore service user
+  ansible.builtin.user:
+    name: "{{ ocp_infra_semaphore_service_user_name }}"
+    password: "{{ ocp_infra_semaphore_service_user_password }}"
+    system: true
+    shell: /sbin/nologin
+  no_log: true
+  tags:
+    - semaphore_os_user
+
+- name: Require the Semaphore RPM SHA256
+  ansible.builtin.assert:
+    that:
+      - _ocp_infra_semaphore_rpm_sha256 is match('^[0-9a-fA-F]{64}$')
+    fail_msg: >-
+      Semaphore download needs a sha256. Set semaphore_rpm_sha256 in the
+      repo's pins/versions.yml (staged as group_vars/all/versions.yml)
+      or pass _ocp_infra_semaphore_rpm_sha256. The RPM was not downloaded.
+
+- name: Create the Semaphore RPM directory
+  ansible.builtin.file:
+    path: "{{ _ocp_infra_semaphore_rpm_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check the Semaphore RPM directory
+  ansible.builtin.stat:
+    path: "{{ _ocp_infra_semaphore_rpm_dir }}"
+  register: _semaphore_rpm_dir_stat
+
+- name: Download the Semaphore RPM
+  ansible.builtin.get_url:
+    url: "{{ ocp_infra_semaphore_download_url }}"
+    dest: "{{ _ocp_infra_semaphore_rpm_dir }}/{{ ocp_infra_semaphore_download_url | basename }}"
+    owner: root
+    group: root
+    mode: "0644"
+    checksum: "sha256:{{ _ocp_infra_semaphore_rpm_sha256 }}"
+  when: not ansible_check_mode or (_semaphore_rpm_dir_stat.stat.isdir | default(false))
+
+- name: Check the downloaded Semaphore RPM
+  ansible.builtin.stat:
+    path: "{{ _ocp_infra_semaphore_rpm_dir }}/{{ ocp_infra_semaphore_download_url | basename }}"
+  register: _semaphore_rpm_file
+
+# disable_gpg_check is acceptable only because the get_url task above
+# already required the RPM sha256. This community RPM is not signed by
+# the vendored Red Hat or EPEL keys, so rpm signature check would fail.
+- name: Install the checksummed Semaphore RPM
+  ansible.builtin.dnf:
+    name: "{{ _ocp_infra_semaphore_rpm_dir }}/{{ ocp_infra_semaphore_download_url | basename }}"
+    state: present
+    disable_gpg_check: true
+  when: not ansible_check_mode or (_semaphore_rpm_file.stat.exists | default(false))
+
+- name: Create Semaphore config directory
+  ansible.builtin.file:
+    path: "{{ ocp_infra_semaphore_config_file_dir }}"
+    owner: "{{ ocp_infra_semaphore_service_user_name }}"
+    group: "{{ ocp_infra_semaphore_service_user_name }}"
+    mode: "0750"
+    state: directory
+
+- name: Create Semaphore config file
+  ansible.builtin.template:
+    src: semaphore.config.j2
+    dest: "{{ ocp_infra_semaphore_config_file_dir }}/{{ ocp_infra_semaphore_config_file_name }}"
+    owner: "{{ ocp_infra_semaphore_service_user_name }}"
+    group: "{{ ocp_infra_semaphore_service_user_name }}"
+    mode: "0640"
+
+- name: Create systemd service unit file
+  ansible.builtin.template:
+    src: semaphore.service.j2
+    dest: "/etc/systemd/system/{{ ocp_infra_semaphore_systemd_service_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload systemd daemon
+
+- name: Allow Semaphore port through firewall
+  ansible.posix.firewalld:
+   zone: public  # yamllint disable-line rule:indentation
+   permanent: true
+   port: "{{ ocp_infra_semaphore_port }}/tcp"
+   state: enabled
+  notify: restart firewalld
+
+- name: Enable and start Semaphore service
+  ansible.builtin.systemd_service:
+    name: "{{ ocp_infra_semaphore_systemd_service_name }}"
+    state: started
+    enabled: true
+  register: semaphore_started
+
+- name: Pause to allow the Semaphore service to initialize
+  ansible.builtin.pause:
+   minutes: 1  # yamllint disable-line rule:indentation
+  when: semaphore_started is changed

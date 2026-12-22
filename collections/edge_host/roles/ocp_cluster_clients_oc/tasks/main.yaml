@@ -1,0 +1,5 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Install oc Client
+  import_tasks: ocp-clients-oc.yaml

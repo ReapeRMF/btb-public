@@ -1,0 +1,159 @@
+---
+# Read the inventory the UI published and render install-config.yaml and
+# agent-config.yaml. SQLite is not consulted. The pull secret and the SSH
+# public key stay out of the inventory. Pass them as extra vars, or omit
+# the contents vars and point at the files the UI saved. An extra var
+# wins over a file, including an empty one. Role defaults are not used.
+#
+#   ansible-playbook -i /ansible/ocp-metal-ui/inventory.yml \
+#     render_agent_install.yml \
+#     -e ocp_install_render_dir=/opt/ocp/baremetal/install \
+#     -e ocp_install_pull_secret_file=/ansible/cluster-install/pull-secret.json \
+#     -e ocp_install_ssh_public_key_file=/ansible/cluster-install/id_ed25519.pub
+#
+# group_vars/ocp.yml and host_vars sit next to that inventory. A copy next
+# to this playbook would outrank them.
+- name: Render install-config and agent-config from the published inventory
+  hosts: localhost
+  gather_facts: false
+  connection: local
+  tasks:
+    # ocp_pre_install_pull_secret_contents and ocp_pre_install_ssh_key_contents
+    # are the pre-prefix names. They still work until they are removed
+    # (docs/upgrading.md). The new name wins when both are set.
+    - name: Accept the deprecated pull secret variable name
+      ansible.builtin.set_fact:
+        ocp_cluster_pre_install_pull_secret_contents: "{{ ocp_pre_install_pull_secret_contents | string }}"
+      when:
+        - ocp_pre_install_pull_secret_contents is defined
+        - ocp_cluster_pre_install_pull_secret_contents is not defined
+      no_log: true
+
+    - name: Accept the deprecated SSH key variable name
+      ansible.builtin.set_fact:
+        ocp_cluster_pre_install_ssh_key_contents: "{{ ocp_pre_install_ssh_key_contents }}"
+      when:
+        - ocp_pre_install_ssh_key_contents is defined
+        - ocp_cluster_pre_install_ssh_key_contents is not defined
+
+    - name: Warn about deprecated install-secret variable names
+      ansible.builtin.debug:
+        msg: >-
+          Deprecated variable names are set: {{ _old | join(', ') }}. Use the
+          ocp_cluster_pre_install_ prefix instead (docs/upgrading.md). The old
+          names will be removed in a later release.
+      vars:
+        _old: "{{ query('ansible.builtin.varnames', '^ocp_pre_install_') }}"
+      when: _old | length > 0
+
+    - name: Use a saved pull secret when no pull secret extra var was passed
+      ansible.builtin.set_fact:
+        ocp_cluster_pre_install_pull_secret_contents: "{{ lookup('ansible.builtin.file', ocp_install_pull_secret_file) | trim }}"  # yamllint disable-line rule:line-length
+      when:
+        - ocp_cluster_pre_install_pull_secret_contents | default('') | length == 0
+        - ocp_install_pull_secret_file | default('') | length > 0
+      no_log: true
+
+    - name: Use a saved SSH public key when no SSH key extra var was passed
+      ansible.builtin.set_fact:
+        ocp_cluster_pre_install_ssh_key_contents: >-
+          {{ lookup('ansible.builtin.file', ocp_install_ssh_public_key_file) | trim }}
+      when:
+        - ocp_cluster_pre_install_ssh_key_contents | default('') | length == 0
+        - ocp_install_ssh_public_key_file | default('') | length > 0
+
+    - name: Require the render directory and the install secrets
+      ansible.builtin.assert:
+        that:
+          - ocp_install_render_dir is defined
+          - ocp_install_render_dir | length > 0
+          - ocp_cluster_pre_install_pull_secret_contents is defined
+          - ocp_cluster_pre_install_pull_secret_contents | length > 0
+          - ocp_cluster_pre_install_ssh_key_contents is defined
+          - ocp_cluster_pre_install_ssh_key_contents | length > 0
+        fail_msg: >-
+          Pass ocp_install_render_dir, ocp_cluster_pre_install_pull_secret_contents,
+          and ocp_cluster_pre_install_ssh_key_contents. The inventory does not store
+          the pull secret or the SSH key.
+      no_log: true
+
+    - name: Require the ocp group from the UI inventory
+      ansible.builtin.assert:
+        that:
+          - groups['ocp'] | default([]) | length > 0
+        fail_msg: >-
+          The inventory has no hosts in the ocp group. Generate the Ansible
+          files from the UI and pass that inventory.
+
+    - name: Create the render directory
+      ansible.builtin.file:
+        path: "{{ ocp_install_render_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Record the hosts in the ocp group
+      ansible.builtin.set_fact:
+        _ui_hosts: "{{ _ui_hosts | default([]) + [_ui_host] }}"
+      vars:
+        _ui_host:
+          name: "{{ item }}"
+          variables:
+            role: "{{ hostvars[item]['role'] | default('', true) }}"
+            roles: "{{ hostvars[item]['roles'] | default([], true) }}"
+            rendezvous: "{{ hostvars[item]['rendezvous'] | default(false, true) }}"
+            ipv4_ip: "{{ hostvars[item]['ipv4_ip'] | default('', true) }}"
+            ipv4LastOctet: "{{ hostvars[item]['ipv4LastOctet'] | default('', true) }}"
+            node_status: "{{ hostvars[item]['node_status'] | default('', true) }}"
+            node_preferences: "{{ hostvars[item]['node_preferences'] | default({}, true) }}"
+            ipa_inventory: "{{ hostvars[item]['ipa_inventory'] | default({}, true) }}"
+            redfish_inventory: "{{ hostvars[item]['redfish_inventory'] | default({}, true) }}"
+      loop: "{{ groups['ocp'] }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Build the agent install from the published inventory
+      ansible.builtin.set_fact:
+        _agent_install: "{{ {'blueprint': _blueprint, 'hosts': _ui_hosts} | agent_hosts }}"
+      vars:
+        _group: "{{ hostvars[groups['ocp'][0]] }}"
+        _blueprint:
+          clusterName: "{{ _group['clusterName'] | default('', true) }}"
+          baseDomain: "{{ _group['baseDomain'] | default('', true) }}"
+          controlPlaneTopology: "{{ _group['controlPlaneTopology'] | default('', true) }}"
+          machineNetworkCidr: "{{ _group['machineNetworkCidr'] | default('', true) }}"
+          networkGateway: "{{ _group['networkGateway'] | default('', true) }}"
+          dnsServers: "{{ _group['dnsServers'] | default([], true) }}"
+          ntpServers: "{{ _group['ntpServers'] | default([], true) }}"
+          apiVip: "{{ _group['apiVip'] | default('', true) }}"
+          ingressVip: "{{ _group['ingressVip'] | default('', true) }}"
+          caCertBundle: "{{ _group['caCertBundle'] | default('', true) }}"
+
+    - name: Stop when the published inventory cannot build the install files
+      ansible.builtin.assert:
+        that:
+          - _agent_install.ok | bool
+        fail_msg: "{{ _agent_install.error }}"
+
+    - name: Record the template facts
+      ansible.builtin.set_fact:
+        ocp_cluster_pre_install_site_domain_name: "{{ ocp_pre_install_site_domain_name if ocp_pre_install_site_domain_name is defined else _agent_install.base_domain }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_cluster_name: "{{ ocp_pre_install_ocp_cluster_name if ocp_pre_install_ocp_cluster_name is defined else _agent_install.cluster_name }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_site_network_cidr: "{{ ocp_pre_install_site_network_cidr if ocp_pre_install_site_network_cidr is defined else _agent_install.machine_network_cidr }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_edge_mirror_registry_fqdn: "{{ ocp_pre_install_edge_mirror_registry_fqdn if ocp_pre_install_edge_mirror_registry_fqdn is defined else _agent_install.edge_fqdn }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_master_replica_count: "{{ ocp_pre_install_ocp_master_replica_count if ocp_pre_install_ocp_master_replica_count is defined else _agent_install.master_replicas }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_worker_replica_count: "{{ ocp_pre_install_ocp_worker_replica_count if ocp_pre_install_ocp_worker_replica_count is defined else _agent_install.worker_replicas }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_agent_platform: "{{ ocp_pre_install_agent_platform if ocp_pre_install_agent_platform is defined else _agent_install.platform }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_api_vips: "{{ ocp_pre_install_ocp_api_vips if ocp_pre_install_ocp_api_vips is defined else _agent_install.api_vips }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_ingress_vips: "{{ ocp_pre_install_ocp_ingress_vips if ocp_pre_install_ocp_ingress_vips is defined else _agent_install.ingress_vips }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ocp_nodes: "{{ ocp_pre_install_ocp_nodes if ocp_pre_install_ocp_nodes is defined else _agent_install.hosts }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_rendezvous_ip: "{{ ocp_pre_install_rendezvous_ip if ocp_pre_install_rendezvous_ip is defined else _agent_install.rendezvous_ip }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_pre_install_ntp_sources: "{{ ocp_pre_install_ntp_sources if ocp_pre_install_ntp_sources is defined else _agent_install.ntp_sources }}"  # yamllint disable-line rule:line-length
+        # A ocp_cluster_pre_install_ca_cert_contents extra var outranks this.
+        # ocp_pre_install_ca_cert_contents is the deprecated name.
+        ocp_cluster_pre_install_ca_cert_contents: >-
+          {{ ocp_pre_install_ca_cert_contents | default(_agent_install.ca_cert_bundle) }}
+
+    - name: Render install-config.yaml and agent-config.yaml
+      ansible.builtin.include_role:
+        name: ocp_cluster_pre_install
+        tasks_from: render-configs.yaml

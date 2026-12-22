@@ -1,0 +1,157 @@
+---
+# RPMs the trimmed reposync keeps (btb_reposync_mode: trimmed, the default).
+# This file is the one place that list lives. Fetch keeps the newest
+# version of each package below and of its full dependency closure
+# (weak dependencies included), and drops everything else from BaseOS,
+# AppStream and EPEL. scripts/tests/test_package_list.py fails when a
+# kickstart, role or play installs a package that is not listed here.
+#
+# Add a package for one site with btb_packages_extra in the inventory.
+# Add one the build itself installs here, under the source that installs
+# it. Groups use the @group or @^environment kickstart form.
+
+btb_packages:
+  # payload/ks.cfg %packages (read only here). Anaconda installs these
+  # from the DVD trees. configure.sh then runs dnf update against the
+  # staged repos, so each installed package needs its newest version
+  # staged.
+  kickstart:
+    - "@^graphical-server-environment"
+    - httpd
+    - rsync
+    - policycoreutils-python-utils
+    - ansible-core
+    - podman
+    - firefox
+    - firefox-x11
+    - xorg-x11-xauth
+    - cockpit
+  # payload/ks.cfg configure.sh dnf install (ntfs-3g, then ipa-client
+  # and python3-jsonschema).
+  kickstart_post:
+    - ntfs-3g
+    - ipa-client
+    - python3-jsonschema
+  # Anaconda installs these for the ks.cfg bootloader, partitioning and
+  # lang directives, not for %packages. Listed so dnf update finds their
+  # newest version staged.
+  anaconda:
+    - kernel
+    - grub2-efi-x64
+    - grub2-pc
+    - shim-x64
+    - efibootmgr
+    - lvm2
+    - xfsprogs
+    - dosfstools
+    # glibc requires glibc-langpack, which glibc-langpack-* (here -en),
+    # glibc-all-langpacks and glibc-minimal-langpack all provide. Real
+    # RHEL BaseOS ships the whole langpack family, so this root is enough
+    # and glibc-minimal-langpack is NOT listed. (A trimmed stand-in DVD
+    # with full repodata made the closure test ask for it. That was a lab
+    # artifact, fixed by building the stand-in from the full BaseOS.)
+    - glibc-langpack-en
+    - langpacks-en
+  # collections/edge_host/roles/ocp_infra_service_component/templates/
+  # edge-mirror-registry-v*-kickstart.ks.j2. Those VMs install from the
+  # staged repos over HTTP, so their groups need comps data as well.
+  service_vm_kickstarts:
+    - "@base"
+    - "@core"
+    - "@^graphical-server-environment"
+    - ipa-client
+    - python3-jsonschema
+    - httpd
+    - ansible
+    - python3-kubernetes
+    - ntfs-3g
+  # collections/edge_host roles and playbooks (ansible.builtin.dnf and
+  # ansible.builtin.package tasks).
+  edge_roles:
+    - "@Virtualization Host"  # ocp_infra_libvirt
+    - virt-install
+    - virt-manager
+    - git  # ocp_infra_semaphore
+    - python3
+    - haproxy  # ocp_infra_mirror_registry_pickup
+    - podman  # hw_collector, ocp_infra_container_image, ocp_imageset_quay
+    - wget  # ocp_cluster_clients_oc, ocp_cluster_clients_oc_mirror, ocp_cluster_installer
+    - tar
+    - gzip
+    - python3-pip  # ocp_cluster_configurator
+    - httpd  # ocp_infra_edge_mirror_registry
+    - mod_ssl
+    - mariadb  # ocp_infra_mariadb
+    - mariadb-server
+    - python3-PyMySQL
+    - yum-utils  # ocp_infra_yum
+    - createrepo_c
+  # Optional site roles supplied under $BTB_SITE_DIR/roles/extra_roles/.
+  extra_roles:
+    - mod_session
+    - mod_ssl
+    - tmux
+    - postfix
+    - sudo
+    - audit
+    - audispd-plugins
+    - chrony
+    - aide
+    - s-nail
+    - rng-tools
+    - gnutls-utils
+    - nss-tools
+    - openssh-clients
+    - openssh-server
+    - policycoreutils
+    - policycoreutils-python-utils
+    - rsyslog
+    - rsyslog-gnutls
+    - openssl-pkcs11
+    - opensc
+    - libreswan
+    - crypto-policies
+  # scripts/stage-mariadb.py WANTED. Fetch copies these out of the synced
+  # AppStream tree.
+  fetch_stage:
+    - mariadb
+    - mariadb-server
+    - mariadb-common
+    - mariadb-errmsg
+    - mariadb-connector-c
+    - mariadb-connector-c-config
+    - python3-PyMySQL
+
+# A package here that no repository has is a warning, not a failure.
+# An optional package that is missing, or whose dependencies the staged
+# repos cannot meet, is dropped with a warning at fetch.
+# ks.cfg already treats a failed ntfs-3g install as a warning.
+btb_packages_optional:
+  - ntfs-3g
+
+# Shown with the [WARNING] when an optional package is not staged.
+btb_packages_optional_notes:
+  ntfs-3g: ks.cfg already treats a failed ntfs-3g install as a warning.
+
+# Version floors. name: "[epoch:]version[-release]" keeps that version
+# through the newest. When a kept version needs an older dependency than
+# the newest one, that older version becomes the dependency's floor too.
+# Empty keeps the newest version only. Example: ansible-core: "2.14.18"
+btb_package_floors: {}
+
+# Installs the scanner finds that are not served by the staged repos.
+# A key matches when it appears in the package text the scanner reports.
+btb_packages_not_from_staged_repos:
+  ocp-configurator: custom RPM under /var/apps/ocp-rpms (build_rpms), not RHEL or EPEL
+  /var/apps/ocp-rpms/: local custom RPM files, installed by path with --nogpgcheck
+  install_rpms: deploy_airgap_bastion.yml installs RPM files from its own payload
+  _ocp_infra_semaphore_rpm_dir: the Semaphore RPM that fetch downloads by checksum
+
+# Exact pins. name: "[epoch:]version[-release]" keeps ONLY that version
+# (every release of it when the release is left out), never newer. The
+# pinned package's own Python dependencies (the interpreter it requires
+# and its Python modules) are kept at the one version dnf resolves for
+# the pinned package, not newest-on-top. ansible-core is pinned to the
+# edge version (2.14.18, see pins/catalog.yml).
+btb_package_exact:
+  ansible-core: "2.14.18"

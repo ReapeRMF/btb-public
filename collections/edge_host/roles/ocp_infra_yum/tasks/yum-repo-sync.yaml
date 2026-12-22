@@ -1,0 +1,23 @@
+- name: Install YUM utilities
+  ansible.builtin.package:
+    name: yum-utils
+    state: installed
+
+- name: Create repository staging directory
+  ansible.builtin.file:
+    path: "{{ ocp_infra_yum_sync_staging_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Sync YUM repository
+  ansible.builtin.shell: "reposync --download-metadata --newest-only --repo={{ ocp_infra_yum_sync_repo_id }} -p {{ ocp_infra_yum_sync_staging_dir }} > {{ ocp_infra_yum_sync_log_file }} 2>&1"  # yamllint disable-line rule:line-length
+  async: 14400
+  poll: 0
+  register: reposync_task
+
+- name: Watch log file until job finishes
+  include_tasks: watch-reposync-log-file.yaml
+  vars:
+    job_id: "{{ reposync_task.ansible_job_id }}"

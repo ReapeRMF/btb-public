@@ -1,0 +1,38 @@
+- hosts: central_mirror_registry
+  become: true
+
+  vars_files:
+    # Defined in group_vars/all/site.yml
+    - "{{ global_vars_file }}"
+    # Defined in host_vars/central.yaml
+    - "{{ central_vars_file }}"
+
+  tasks:
+    - name: Apply ocp_imageset_mirror_imageset role
+      ansible.builtin.include_role:
+        name: ocp_imageset_mirror_imageset
+      vars:
+        ocp_imageset_mirror_imageset_mode: >-
+          {{ mirror_imageset_mode if mirror_imageset_mode is defined
+          else 'd2m' }}
+        ocp_imageset_mirror_imageset_cache_dir: >-
+          {{ mirror_imageset_cache_dir if mirror_imageset_cache_dir is defined
+          else (item.workspace_dir ~ '/cache') }}
+        ocp_imageset_mirror_imageset_tmp_dir: >-
+          {{ mirror_imageset_tmp_dir if mirror_imageset_tmp_dir is defined
+          else '/opt' }}
+        ocp_imageset_mirror_imageset_auth_file: >-
+          {{ mirror_imageset_auth_file if mirror_imageset_auth_file is defined
+          else '/opt/oc/mirror-push.json' }}
+        ocp_imageset_mirror_imageset_config_file: >-
+          {{ mirror_imageset_config_file if mirror_imageset_config_file is defined
+          else (item.workspace_dir ~ '/ocp-isc.yaml') }}
+        ocp_imageset_mirror_imageset_source: >-
+          {{ mirror_imageset_source if mirror_imageset_source is defined
+          else ('file://' ~ item.workspace_dir) }}
+        ocp_imageset_mirror_imageset_destination: >-
+          {{ mirror_imageset_destination if mirror_imageset_destination is defined
+          else ('docker://' ~ hostname ~ '.' ~ network.domain_name ~ '/ocp') }}
+      # Loop through the array of image sets defined in the central_vars file
+      loop: "{{ ocp_imagesets }}"
+      when: item.mirror is true

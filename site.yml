@@ -1,0 +1,4 @@
+---
+# Link test only. Downloads, image builds, and disk writes are separate plays.
+- name: Build the Builder
+  ansible.builtin.import_playbook: collections/drive_builder/playbooks/test_links.yml

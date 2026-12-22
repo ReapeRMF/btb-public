@@ -1,0 +1,29 @@
+# Order matters. The password and the cluster state are read first and
+# nothing is written until all of them are known, so a failed read
+# changes nothing. Every oc call uses the installer's admin kubeconfig.
+- name: Run the ocpadmin user tasks against the installer kubeconfig
+  environment:
+    KUBECONFIG: "{{ ocp_cluster_admin_user_kubeconfig }}"
+  block:
+    - name: Check inputs and tools
+      ansible.builtin.import_tasks: validate.yaml
+
+    - name: Read the shared password
+      ansible.builtin.import_tasks: password.yaml
+
+    - name: Wait for the API and the authentication operator
+      ansible.builtin.include_tasks: wait-auth-operator.yaml
+      vars:
+        _ocp_cluster_admin_user_wait_settled: false
+
+    - name: Read the current state
+      ansible.builtin.import_tasks: state.yaml
+
+    - name: Apply what differs
+      ansible.builtin.import_tasks: apply.yaml
+
+    - name: Verify the ocpadmin login
+      ansible.builtin.import_tasks: verify.yaml
+
+    - name: Show the operator how to sign in
+      ansible.builtin.import_tasks: summary.yaml

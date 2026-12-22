@@ -1,0 +1,70 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_semaphore_deprecated_names:
+  - _semaphore_admin_password
+  - _semaphore_mariadb_password
+  - _semaphore_rpm_dir
+  - _semaphore_rpm_sha256
+  - semaphore_access_key_encryption
+  - semaphore_admin_user_email
+  - semaphore_admin_user_name
+  - semaphore_admin_user_password
+  - semaphore_backup_dir
+  - semaphore_backup_filename
+  - semaphore_config_file_dir
+  - semaphore_config_file_name
+  - semaphore_download_url
+  - semaphore_mariadb_root_password
+  - semaphore_port
+  - semaphore_project_name
+  - semaphore_restore_backup
+  - semaphore_save_download
+  - semaphore_service_user_name
+  - semaphore_service_user_password
+  - semaphore_systemd_service_name
+  - semaphore_url
+
+# Optional component. false is the default (opt back in with true during transition).
+# When false, this role does not install Semaphore. Run ansible-playbook
+# on the host instead of the Semaphore UI.
+semaphore_enabled: false
+ocp_infra_semaphore_download_url: "{{ semaphore_download_url | default(_ocp_infra_semaphore_download_url_default) }}"
+_ocp_infra_semaphore_download_url_default: >-
+  https://github.com/semaphoreui/semaphore/releases/download/v2.18.12/semaphore_community_2.18.12_linux_amd64.rpm
+ocp_infra_semaphore_save_download: "{{ semaphore_save_download | default(false) }}"
+# Inventory name semaphore_rpm_sha256, or pass this variable.
+# Empty fails the download. The staged copy uses semaphore_storage_dir
+# when ocp_infra_semaphore_save_download is true.
+_ocp_infra_semaphore_rpm_sha256: "{{ _semaphore_rpm_sha256 | default(semaphore_rpm_sha256 | default('')) }}"
+_ocp_infra_semaphore_rpm_dir: >-
+  {{ _semaphore_rpm_dir
+     | default(semaphore_storage_dir if (ocp_infra_semaphore_save_download | bool) else '/var/tmp/semaphore-rpm') }}
+ocp_infra_semaphore_service_user_name: "{{ semaphore_service_user_name | default('semaphore') }}"
+# No default and no hash in git. group_vars/all/vault_semaphore.yml
+# sets vault_semaphore_os_user_password_hash. Assemble writes that file.
+ocp_infra_semaphore_service_user_password: >-
+  {{ semaphore_service_user_password | default(vault_semaphore_os_user_password_hash) }}
+ocp_infra_semaphore_config_file_dir: "{{ semaphore_config_file_dir | default('/etc/semaphore') }}"
+ocp_infra_semaphore_config_file_name: "{{ semaphore_config_file_name | default('config.json') }}"
+ocp_infra_semaphore_restore_backup: "{{ semaphore_restore_backup | default(false) }}"
+ocp_infra_semaphore_systemd_service_name: "{{ semaphore_systemd_service_name | default('semaphore') }}"
+ocp_infra_semaphore_port: "{{ semaphore_port | default(3000) }}"
+ocp_infra_semaphore_url: "{{ semaphore_url | default('http://localhost:3000') }}"
+ocp_infra_semaphore_admin_user_name: "{{ semaphore_admin_user_name | default('admin') }}"
+ocp_infra_semaphore_admin_user_email: "{{ semaphore_admin_user_email | default('admin@localhost.localdomain') }}"
+_ocp_infra_semaphore_admin_password: "{{ _semaphore_admin_password | default('') }}"
+_ocp_infra_semaphore_mariadb_password: "{{ _semaphore_mariadb_password | default('') }}"
+ocp_infra_semaphore_admin_user_password: >-
+  {{ semaphore_admin_user_password | default(_ocp_infra_semaphore_admin_password) }}
+ocp_infra_semaphore_access_key_encryption: >-
+  {{ semaphore_access_key_encryption | default(_semaphore_access_key_encryption) }}
+ocp_infra_semaphore_mariadb_root_password: >-
+  {{ semaphore_mariadb_root_password | default(_ocp_infra_semaphore_mariadb_password) }}
+
+# Inputs with no default. The plays set them, or the caller passes them.
+ocp_infra_semaphore_backup_dir: "{{ semaphore_backup_dir }}"
+ocp_infra_semaphore_backup_filename: "{{ semaphore_backup_filename }}"
+ocp_infra_semaphore_project_name: "{{ semaphore_project_name }}"

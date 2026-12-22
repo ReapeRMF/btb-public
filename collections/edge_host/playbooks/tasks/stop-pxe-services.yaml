@@ -1,0 +1,21 @@
+# DHCP and TFTP exist only for hardware discovery. Call this when
+# hw_collector_enabled is false. Config files stay where they are.
+# A unit that was never installed is left alone.
+
+- name: See whether a PXE service unit is installed
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}.service"
+  loop:
+    - dhcpd
+    - tftp
+  register: pxe_service_units
+
+- name: Stop and disable a PXE service left from an earlier run
+  when: item.stat.exists | default(false)
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ pxe_service_units.results }}"
+  loop_control:
+    label: "{{ item.item }}"

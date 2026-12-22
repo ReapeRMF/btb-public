@@ -1,0 +1,125 @@
+# roles/hw_discovery/tasks/build-ipa.yml
+
+- name: Mode A - Compile Stateless IPA RAMdisk Image
+  ansible.builtin.debug:
+    msg: "Initiating containerized offline Disk Image Builder pipeline..."
+
+- name: Ensure working directory paths exist inside user cache context
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+    owner: "{{ target_user }}"
+    group: "{{ target_user }}"
+  loop:
+    - "{{ ipa_build_cache_dir }}/dib-build/elements"
+    - "{{ ipa_build_cache_dir }}/output"
+    - "{{ ipa_build_cache_dir }}/image-create"
+    - "{{ ipa_output_dir }}"
+
+- name: Clean previous IPA build artifacts to prevent corruption
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ ipa_build_cache_dir }}/output/ipa-hw-discovery"
+    - "{{ ipa_build_cache_dir }}/output/ipa-hw-discovery.kernel"
+    - "{{ ipa_build_cache_dir }}/output/ipa-hw-discovery.initramfs"
+
+- name: Generate the hw-discovery element layout dynamically
+  ansible.builtin.file:
+    path: "{{ ipa_build_cache_dir }}/dib-build/elements/hw-discovery/install.d"
+    state: directory
+    mode: '0755'
+    owner: "{{ target_user }}"
+    group: "{{ target_user }}"
+
+- name: Add the hardware report agent to the IPA build element
+  ansible.builtin.template:
+    src: hardware-discovery.sh.j2
+    dest: "{{ ipa_build_cache_dir }}/dib-build/elements/hw-discovery/install.d/99-hw-discovery"
+    mode: '0755'
+    owner: "{{ target_user }}"
+    group: "{{ target_user }}"
+
+- name: Generate clean local repository configuration for Disk Image Builder
+  ansible.builtin.copy:
+    content: |
+      [local-baseos]
+      name=CentOS Stream 9 Local BaseOS - ISO Mount
+      baseurl=file:///build/localrepo/BaseOS
+      gpgcheck=0
+      enabled=1
+
+      [local-appstream]
+      name=CentOS Stream 9 Local AppStream - ISO Mount
+      baseurl=file:///build/localrepo/AppStream
+      gpgcheck=0
+      enabled=1
+    dest: "{{ ipa_build_cache_dir }}/isolated_local.repo"
+    mode: '0644'
+    owner: "{{ target_user }}"
+    group: "{{ target_user }}"
+  when: ipa_offline | default(true) | bool
+
+- name: Use the staged CentOS Stream tree
+  ansible.builtin.set_fact:
+    ipa_build_volumes:
+      - "{{ ipa_localrepo_dir }}:/build/localrepo:ro"
+      - "{{ ipa_build_cache_dir }}/dib-build/elements:/build/ipa-elements:ro"
+      - "{{ ipa_build_cache_dir }}/output:/build/output"
+      - "{{ ipa_build_cache_dir }}/image-create:/root/.cache/image-create"
+      - "{{ ipa_build_cache_dir }}/isolated_local.repo:/etc/yum.repos.d/local.repo:ro"
+    ipa_build_env:
+      DIB_OFFLINE: "1"
+      DIB_FROM_DISTRO_ONLY: "1"
+      DIB_YUM_REPO_CONF: "/etc/yum.repos.d/local.repo"
+      DIB_DISTRIBUTION_MIRROR: "file:///build/localrepo"
+      DIB_YUM_MINIMAL_CREATE_INTERNET_REPO: "0"
+  when: ipa_offline | default(true) | bool
+
+- name: Use the CentOS Stream mirrors on the connected builder
+  ansible.builtin.set_fact:
+    ipa_build_volumes:
+      - "{{ ipa_build_cache_dir }}/dib-build/elements:/build/ipa-elements:ro"
+      - "{{ ipa_build_cache_dir }}/output:/build/output"
+      - "{{ ipa_build_cache_dir }}/image-create:/root/.cache/image-create"
+    ipa_build_env:
+      DIB_FROM_DISTRO_ONLY: "1"
+  when: not (ipa_offline | default(true) | bool)
+
+- name: Execute clean containerized dynamic agent image build offline
+  containers.podman.podman_container:
+    name: ipa_image_compiler
+    image: "{{ ipa_builder_image }}"
+    state: started
+    privileged: true
+    rm: true
+    detach: false
+    # FIXED: Instructs Podman to pass the container across SELinux walls without changing read-only file labels
+    security_opt:
+      - "label=disable"
+    volumes: "{{ ipa_build_volumes }}"
+    env: "{{ ipa_build_env }}"
+    command: >
+      ironic-python-agent-builder centos
+      -r {{ ipa_release }}
+      --elements-path /build/ipa-elements
+      -e hw-discovery
+      -o /build/output/ipa-hw-discovery
+
+- name: Publish compiled deployment binaries to Apache web root
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    mode: '0644'
+  loop:
+    - { src: "{{ ipa_build_cache_dir }}/output/ipa-hw-discovery.kernel", dest: "{{ ipa_output_dir }}/vmlinuz" }
+    - { src: "{{ ipa_build_cache_dir }}/output/ipa-hw-discovery.initramfs", dest: "{{ ipa_output_dir }}/initrd.img" }
+
+- name: Assert compiled images are successfully sitting in deployment target zones
+  ansible.builtin.stat:
+    path: "{{ ipa_output_dir }}/initrd.img"
+  register: ipa_binary_check
+  failed_when: not ipa_binary_check.stat.exists

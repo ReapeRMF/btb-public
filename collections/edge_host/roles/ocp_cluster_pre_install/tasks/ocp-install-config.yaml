@@ -1,0 +1,54 @@
+- name: Count the number of replicas for cluster worker nodes
+  ansible.builtin.set_fact:
+    ocp_cluster_pre_install_ocp_worker_replica_count: >-
+      {{ ocp_pre_install_ocp_worker_replica_count
+      if ocp_pre_install_ocp_worker_replica_count is defined
+      else (ocp_cluster_pre_install_ocp_nodes | selectattr('role', 'equalto', 'worker') | list | length) }}
+
+- name: Count the number of replicas for cluster master nodes
+  ansible.builtin.set_fact:
+    ocp_cluster_pre_install_ocp_master_replica_count: >-
+      {{ ocp_pre_install_ocp_master_replica_count
+      if ocp_pre_install_ocp_master_replica_count is defined
+      else (ocp_cluster_pre_install_ocp_nodes | selectattr('role', 'equalto', 'master') | list | length) }}
+
+- name: Fetch CA Certificate from Configuration Staging Directory
+  ansible.builtin.set_fact:
+    ocp_cluster_pre_install_ca_cert_contents: >-
+      {{ ocp_pre_install_ca_cert_contents if ocp_pre_install_ca_cert_contents is defined
+      else lookup('ansible.builtin.file',
+      ocp_cluster_pre_install_ocp_config_staging_root_dir ~ '/cluster-install/ca-cert.pem') }}
+
+- name: Fetch SSH Key from Configuration Staging Directory
+  ansible.builtin.set_fact:
+    ocp_cluster_pre_install_ssh_key_contents: >-
+      {{ ocp_pre_install_ssh_key_contents if ocp_pre_install_ssh_key_contents is defined
+      else lookup('ansible.builtin.file',
+      ocp_cluster_pre_install_ocp_config_staging_root_dir ~ '/cluster-install/id_rsa.pub') }}
+
+- name: Place OCP Bare Metal Install Configuration File
+  ansible.builtin.template:
+   src: ocp-metal-install-config.j2  # yamllint disable-line rule:indentation
+   dest: "{{ ocp_cluster_pre_install_installer_dir }}/install-config.yaml"
+   owner: root
+   group: root
+   mode: "0644"
+  when: ocp_cluster_pre_install_platform == "baremetal"
+
+- name: Place OCP Bare Metal Agent Configuration File
+  ansible.builtin.template:
+   src: ocp-metal-agent-config.j2  # yamllint disable-line rule:indentation
+   dest: "{{ ocp_cluster_pre_install_installer_dir }}/agent-config.yaml"
+   owner: root
+   group: root
+   mode: "0644"
+  when: ocp_cluster_pre_install_platform == "baremetal"
+
+- name: Place OCP vSphere Install Configuration File
+  ansible.builtin.template:
+   src: ocp-vsphere-install-config.j2  # yamllint disable-line rule:indentation
+   dest: "{{ ocp_cluster_pre_install_installer_dir }}/install-config.yaml"
+   owner: root
+   group: root
+   mode: "0644"
+  when: ocp_cluster_pre_install_platform == "vsphere"

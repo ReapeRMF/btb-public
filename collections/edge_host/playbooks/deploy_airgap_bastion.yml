@@ -1,0 +1,456 @@
+---
+# Marked for removal once the edge install works. Do not delete it before then.
+# The kickstart starts the UI. This play sets firewall_driver=firewalld
+# before it starts containers, which makes a published port exit 125.
+# Offline install of a payload. Image builds run from Build the Builder.
+# Run this on genesis after the tar has been unpacked.
+# Role names are bare. This play does not change ANSIBLE_ROLES_PATH
+# or roles_path. When the unpacked payload should supply
+# ocp_infra_container_network and ocp_infra_metal_ui, put that
+# roles directory first. The edge or checkout roles stay later so
+# ocp_infra_tftp and hw_discovery still resolve:
+#
+#   ANSIBLE_ROLES_PATH=$AIRGAP_PAYLOAD/roles:collections/edge_host/roles
+#
+# The edge ansible.cfg sets roles_path = roles. That is enough when
+# the payload copy is not used. FQCN btb.edge_host.<role> is later.
+#
+#   ansible-playbook legacy-ansible-playbooks/playbooks/deploy_airgap_bastion.yml
+#
+# The payload directory is $AIRGAP_PAYLOAD or $HOME/airgap_payload.
+# The collections install into airgap_collections_path, which defaults
+# to $HOME/.ansible/collections. The edge ansible.cfg sets
+# collections_path = collections (relative to that file), so a run
+# that loads it does not search the default. Pass the directory the
+# config searches:
+#
+#   ansible-playbook ... -e airgap_collections_path=$PWD/collections
+#
+# This play loads images, installs the offline RPMs and collections,
+# and copies the Quay certificate and vault key to /var/lib/airgap.
+# It does not start BIND, DHCP, or TFTP. Those wait until the UI has
+# written the ocp inventory and hw_process_discovered.yml runs.
+# It loads and starts the metal UI. That UI replaces Semaphore.
+- name: Load the air-gap payload on genesis
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+
+  vars:
+    # Resolve the running user's actual home directory before privilege escalation
+    real_user_home: "{{ lookup('env', 'HOME') }}"
+    # Same directory seed_airgap_bundle.yml writes. Set AIRGAP_PAYLOAD when
+    # the payload was unpacked somewhere else.
+    airgap_payload_dir: "{{ lookup('env', 'AIRGAP_PAYLOAD') | default(lookup('env', 'HOME') ~ '/airgap_payload', true) }}"  # yamllint disable-line rule:line-length
+    # ansible-galaxy -p target for the payload collections. It has to be on
+    # the collections_path of the config the next play runs with.
+    airgap_collections_path: "{{ real_user_home }}/.ansible/collections"
+    # Host path the edge play reads. The vault password is not written here.
+    _airgap_host_root: /var/lib/airgap
+
+  tasks:
+    - name: Require hw_collector_enabled and ocp_metal_ui_enabled to be booleans
+      ansible.builtin.assert:
+        that:
+          - item.value | string | lower in ['true', 'false', 'yes', 'no']
+        fail_msg: >-
+          {{ item.name }} must be true or false.
+          A typo, null, or empty string is rejected so the component
+          is not silently disabled. Got {{ item.value }}.
+      loop:
+        - name: hw_collector_enabled
+          value: "{{ hw_collector_enabled }}"
+        - name: ocp_metal_ui_enabled
+          value: "{{ ocp_metal_ui_enabled }}"
+
+    - name: Fail if the payload directory is missing
+      ansible.builtin.stat:
+        path: "{{ airgap_payload_dir }}"
+      register: staging_stat
+      failed_when: not staging_stat.stat.exists
+
+    - name: Create the user collection directory before privilege escalation
+      ansible.builtin.file:
+        path: "{{ airgap_collections_path }}"
+        state: directory
+        mode: '0755'
+      become: false
+
+    - name: Find collection tarballs in the payload
+      ansible.builtin.find:
+        paths: "{{ airgap_payload_dir }}/ansible_collections"
+        patterns: "*.tar.gz"
+      register: collection_archive
+      become: false
+
+    # --offline so galaxy does not try the network. --force replaces
+    # an older copy of the same collection. -p names the directory, so
+    # the install does not depend on which config this run loads.
+    - name: Install the payload collections with ansible-galaxy --offline
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['ansible-galaxy', 'collection', 'install', '--offline', '--force',
+             '-p', airgap_collections_path]
+            + (collection_archive.files | map(attribute='path') | list)
+          }}
+      when: collection_archive.matched > 0
+      changed_when: true
+      become: false
+
+    - name: Find RPM packages in the payload
+      ansible.builtin.find:
+        paths: "{{ airgap_payload_dir }}/rpm_packages"
+        patterns: "*.rpm"
+      register: found_rpms
+
+    # dnf download --resolve pulls in glibc, systemd, and release
+    # packages. Installing those from this pile conflicts with the
+    # installed system. Leave them out of the transaction.
+    - name: Drop release and core system RPMs from the install list
+      ansible.builtin.set_fact:
+        install_rpms: >-
+          {{
+            found_rpms.files
+            | map(attribute='path')
+            | reject('search', 'fedora-release')
+            | reject('search', 'systemd')
+            | reject('search', 'glibc')
+            | reject('search', 'bash')
+            | reject('search', 'coreutils')
+            | reject('search', 'setup')
+            | reject('search', 'filesystem')
+            | list
+          }}
+
+    # disablerepo=* keeps this from reaching a network repo.
+    - name: Install the remaining payload RPMs from local files
+      ansible.builtin.dnf:
+        name: "{{ install_rpms }}"
+        state: present
+        disablerepo: "*"
+
+    - name: Fail if manifest.yml is missing from the payload
+      ansible.builtin.stat:
+        path: "{{ airgap_payload_dir }}/manifest.yml"
+      register: airgap_manifest
+      failed_when: not airgap_manifest.stat.exists
+
+    - name: Apply the container-network role so podman uses firewalld
+      ansible.builtin.include_role:
+        name: ocp_infra_container_network
+
+    - name: Create /var/lib/hardware-inventory
+      ansible.builtin.file:
+        path: /var/lib/hardware-inventory
+        state: directory
+        mode: '0755'
+      when: hw_collector_enabled | bool
+
+    # DHCP and TFTP are for hardware discovery. A unit left from an
+    # earlier run is stopped and disabled. Its config file stays.
+    - name: Stop and disable DHCP and TFTP when hardware discovery is off
+      when: not (hw_collector_enabled | bool)
+      ansible.builtin.include_tasks: tasks/stop-pxe-services.yaml
+
+    # Each role keeps its own 8080 default for a standalone run.
+    # This play refuses a split and then hands one port to both roles.
+    - name: Require one iPXE HTTP port
+      when: hw_collector_enabled | bool
+      ansible.builtin.assert:
+        that:
+          - (pxe_http_port | default(8080) | int) == (isc_dhcpd_ipxe_http_port | default(8080) | int)
+        fail_msg: >-
+          pxe_http_port is {{ pxe_http_port | default('unset') }} and
+          isc_dhcpd_ipxe_http_port is {{ isc_dhcpd_ipxe_http_port | default('unset') }}.
+          deploy_airgap_bastion.yml serves boot.ipxe and the DHCP filename
+          on one port. Set both to the same value.
+
+    - name: Record the one iPXE HTTP port for this play
+      when: hw_collector_enabled | bool
+      ansible.builtin.set_fact:
+        _airgap_pxe_http_port: "{{ pxe_http_port | default(8080) | int }}"
+        pxe_http_port: "{{ pxe_http_port | default(8080) | int }}"
+        isc_dhcpd_ipxe_http_port: "{{ pxe_http_port | default(8080) | int }}"
+
+    # Checksums come from versions.yml. A missing file or a mismatch
+    # stops the play. DHCP offers these names from the TFTP root.
+    # The HTTP copies stay beside boot.ipxe. Both roles below see
+    # pxe_http_port and isc_dhcpd_ipxe_http_port set to _airgap_pxe_http_port.
+    - name: Stage iPXE binaries into the TFTP root and the HTTP directory
+      ansible.builtin.include_role:
+        name: ocp_infra_tftp
+        tasks_from: stage-ipxe.yaml
+      vars:
+        tftp_ipxe_payload_dir: "{{ airgap_payload_dir }}/ipxe_binaries"
+      when: hw_collector_enabled | bool
+
+    - name: Deploy the iPXE boot menu
+      ansible.builtin.include_role:
+        name: hw_discovery
+        tasks_from: deploy_ipxe_menu.yml
+      when: hw_collector_enabled | bool
+
+    - name: Load the IPA builder image from the payload
+      ansible.builtin.command:
+        argv:
+          - podman
+          - load
+          - --input
+          - "{{ airgap_payload_dir }}/container_images/ipa-builder-latest.tar"
+      changed_when: true
+      when: hw_collector_enabled | bool
+
+    - name: Fail if a BIND, DHCP, or TFTP image tar is missing
+      ansible.builtin.stat:
+        path: "{{ airgap_payload_dir }}/container_images/{{ item }}"
+      loop:
+        - bind-latest.tar
+        - dhcp-latest.tar
+        - tftp-latest.tar
+      failed_when: not stat.exists
+
+    - name: Load the BIND, DHCP, and TFTP images from the payload
+      ansible.builtin.command:
+        argv:
+          - podman
+          - load
+          - --input
+          - "{{ airgap_payload_dir }}/container_images/{{ item }}"
+      loop:
+        - bind-latest.tar
+        - dhcp-latest.tar
+        - tftp-latest.tar
+      changed_when: true
+
+    - name: Load the hardware collector image from the payload
+      ansible.builtin.command:
+        argv:
+          - podman
+          - load
+          - --input
+          - "{{ airgap_payload_dir }}/container_images/hw-collector-latest.tar"
+      changed_when: true
+      when: hw_collector_enabled | bool
+
+    - name: Fail if a Quay certificate is missing from the payload
+      ansible.builtin.stat:
+        path: "{{ airgap_payload_dir }}/certs/{{ item }}"
+      loop:
+        - quay-ssl.cert
+        - quay-ca-cert.pem
+        - ca-cert.pem
+      failed_when: not stat.exists
+
+    - name: Fail if secrets/quay-ssl.key is missing from the payload
+      ansible.builtin.stat:
+        path: "{{ airgap_payload_dir }}/secrets/quay-ssl.key"
+      register: _airgap_quay_tls_key_stat
+      failed_when: not _airgap_quay_tls_key_stat.stat.exists
+
+    # grep exits 1 when the pattern is absent. That is the success case.
+    # Exit 0 means the file contains a PEM private key and must not be installed.
+    - name: Fail if secrets/quay-ssl.key contains a plaintext private key
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -q
+          - -E
+          - "BEGIN (RSA |EC |OPENSSH )?PRIVATE"
+          - "{{ airgap_payload_dir }}/secrets/quay-ssl.key"
+      register: _airgap_plaintext_key
+      changed_when: false
+      failed_when: _airgap_plaintext_key.rc != 1
+
+    - name: Fail unless secrets/quay-ssl.key is an Ansible vault variable
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -q
+          - -F
+          - "quay_tls_private_key: !vault"
+          - "{{ airgap_payload_dir }}/secrets/quay-ssl.key"
+      changed_when: false
+      no_log: true
+
+    - name: Create /var/lib/airgap cert and secret directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ _airgap_host_root }}", mode: "0755" }
+        - { path: "{{ _airgap_host_root }}/certs", mode: "0755" }
+        - { path: "{{ _airgap_host_root }}/secrets", mode: "0700" }
+
+    - name: Copy the Quay certificates to /var/lib/airgap/certs
+      ansible.builtin.copy:
+        src: "{{ airgap_payload_dir }}/certs/{{ item }}"
+        dest: "{{ _airgap_host_root }}/certs/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - quay-ssl.cert
+        - quay-ca-cert.pem
+        - ca-cert.pem
+
+    - name: Copy the Quay vault key to /var/lib/airgap/secrets mode 0600
+      ansible.builtin.copy:
+        src: "{{ airgap_payload_dir }}/secrets/quay-ssl.key"
+        dest: "{{ _airgap_host_root }}/secrets/quay-ssl.key"
+        owner: root
+        group: root
+        mode: "0600"
+
+    # The edge mirror play reads this file. The values are paths, not key material.
+    - name: Write /var/lib/airgap/quay-tls.yml with the certificate paths
+      ansible.builtin.copy:
+        dest: "{{ _airgap_host_root }}/quay-tls.yml"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          _airgap_quay_tls_certificate: {{ _airgap_host_root }}/certs/quay-ssl.cert
+          _airgap_quay_tls_ca_certificate: {{ _airgap_host_root }}/certs/quay-ca-cert.pem
+          _airgap_quay_tls_key_vars: {{ _airgap_host_root }}/secrets/quay-ssl.key
+
+    - name: Copy the Quay CA into the system trust anchors
+      ansible.builtin.copy:
+        src: "{{ airgap_payload_dir }}/certs/quay-ca-cert.pem"
+        dest: /etc/pki/ca-trust/source/anchors/quay-ca-cert.pem
+        owner: root
+        group: root
+        mode: "0644"
+      register: _airgap_quay_ca_trust
+
+    - name: Run update-ca-trust when the Quay CA anchor changed
+      ansible.builtin.command: update-ca-trust extract
+      when: _airgap_quay_ca_trust is changed
+
+    # Only when the operator passed config_root_path. The vault password
+    # is not written. The key file copied below is still the vault variable.
+    # /var/ocp-config, /opt/ocp, and /etc/ansible belong to the configurator
+    # install. Payload certificates stay under /var/lib/airgap.
+    - name: Resolve config_root_path before any certificate copy
+      ansible.builtin.command:
+        argv:
+          - realpath
+          - -m
+          - "{{ config_root_path }}"
+      register: _config_root_real
+      changed_when: false
+      when:
+        - config_root_path is defined
+        - config_root_path | length > 0
+
+    - name: Leave the configurator install tree unchanged
+      ansible.builtin.assert:
+        that:
+          - not (_config_root_real.stdout is match('^/var/ocp-config(/|$)'))
+          - not (_config_root_real.stdout is match('^/opt/ocp(/|$)'))
+          - not (_config_root_real.stdout is match('^/etc/ansible(/|$)'))
+        fail_msg: >-
+          config_root_path resolves inside the configurator install
+          ({{ _config_root_real.stdout }}). Payload certificates stay
+          under /var/lib/airgap. This play does not write imageset or
+          cluster-install into /var/ocp-config, /opt/ocp, or /etc/ansible.
+      when:
+        - config_root_path is defined
+        - config_root_path | length > 0
+
+    - name: Create imageset and cluster-install directories under config_root_path
+      ansible.builtin.file:
+        path: "{{ config_root_path }}/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - imageset
+        - cluster-install
+      when:
+        - config_root_path is defined
+        - config_root_path | length > 0
+
+    - name: Copy the public Quay certificates into config_root_path/imageset
+      ansible.builtin.copy:
+        src: "{{ airgap_payload_dir }}/certs/{{ item.name }}"
+        dest: "{{ config_root_path }}/imageset/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { name: quay-ssl.cert, mode: "0644" }
+        - { name: quay-ca-cert.pem, mode: "0644" }
+      when:
+        - config_root_path is defined
+        - config_root_path | length > 0
+
+    - name: Copy the Quay vault key into config_root_path/imageset mode 0600
+      ansible.builtin.copy:
+        src: "{{ airgap_payload_dir }}/secrets/quay-ssl.key"
+        dest: "{{ config_root_path }}/imageset/quay-ssl.key"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - config_root_path is defined
+        - config_root_path | length > 0
+
+    - name: Copy ca-cert.pem into config_root_path/cluster-install
+      ansible.builtin.copy:
+        src: "{{ airgap_payload_dir }}/certs/ca-cert.pem"
+        dest: "{{ config_root_path }}/cluster-install/ca-cert.pem"
+        owner: root
+        group: root
+        mode: "0644"
+      when:
+        - config_root_path is defined
+        - config_root_path | length > 0
+
+    - name: Deploy the airgap metal UI when it is enabled
+      when: ocp_metal_ui_enabled | bool
+      block:
+        - name: Fail if the metal UI image tar is missing
+          ansible.builtin.stat:
+            path: "{{ airgap_payload_dir }}/container_images/ocp-metal-ui-engine-bundle.tar"
+          register: _ui_image_tar
+          failed_when: not _ui_image_tar.stat.exists
+
+        - name: Load the metal UI image from the payload
+          ansible.builtin.command:
+            argv:
+              - podman
+              - load
+              - --input
+              - "{{ airgap_payload_dir }}/container_images/ocp-metal-ui-engine-bundle.tar"
+          changed_when: true
+
+        # This play runs on localhost, so the ocp group_vars are not loaded
+        # with the play. A group_vars file next to the playbook would outrank
+        # the inventory copy on later plays, so this task reads the UI file
+        # when it exists. The role defaults cover the first start.
+        - name: Load group_vars/ocp.yml from the inventory directory
+          ansible.builtin.include_vars:
+            file: "{{ inventory_dir }}/group_vars/ocp.yml"
+          when:
+            - inventory_dir is defined
+            - inventory_dir | length > 0
+            - (inventory_dir ~ '/group_vars/ocp.yml') is file
+
+        - name: Load group_vars/ocp.yml from the UI state directory
+          ansible.builtin.include_vars:
+            file: /var/lib/ocp-metal-ui/group_vars/ocp.yml
+          when: "'/var/lib/ocp-metal-ui/group_vars/ocp.yml' is file"
+
+        - name: Start the metal UI
+          ansible.builtin.include_role:
+            name: ocp_infra_metal_ui
+          vars:
+            _ocp_infra_metal_ui_port: >-
+              {{ _ui_port if _ui_port is defined
+              else '3003' }}

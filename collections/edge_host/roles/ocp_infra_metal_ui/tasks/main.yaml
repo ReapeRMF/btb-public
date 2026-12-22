@@ -1,0 +1,159 @@
+---
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+# Semaphore used to be the operator UI. This container is that UI now.
+# It listens on the genesis address. Do not give it a private network.
+
+- name: Require the metal UI role files
+  when: ocp_metal_ui_enabled | bool
+  ansible.builtin.assert:
+    that:
+      - (role_path ~ '/templates/ocp-metal-ui.service.j2') is file
+      - _ocp_infra_metal_ui_state_dir == '/var/lib/ocp-metal-ui'
+    fail_msg: >-
+      ocp_infra_metal_ui is missing templates/ocp-metal-ui.service.j2,
+      or the role default _ocp_infra_metal_ui_state_dir is not /var/lib/ocp-metal-ui.
+      This checks the role default, not an inventory flag.
+      ocp_metal_ui_enabled does not move that directory.
+      When the flag is false, this check is skipped and the UI
+      container is not started.
+
+- name: Start the airgap metal UI when it is enabled
+  when: ocp_metal_ui_enabled | bool
+  block:
+    - name: Require podman before the metal UI starts
+      ansible.builtin.stat:
+        path: /usr/bin/podman
+      register: _ui_podman_bin
+
+    - name: Stop when podman is missing
+      ansible.builtin.assert:
+        that:
+          - _ui_podman_bin.stat.exists
+        fail_msg: podman is not installed. The metal UI container is started with podman.
+
+    - name: Verify the metal UI image is loaded
+      ansible.builtin.command:
+        argv:
+          - podman
+          - image
+          - exists
+          - "{{ _ocp_infra_metal_ui_image }}"
+      register: _ui_image_check
+      changed_when: false
+      failed_when: false
+
+    - name: Require the metal UI image before enabling its service
+      ansible.builtin.assert:
+        that:
+          - _ui_image_check.rc == 0
+        fail_msg: >-
+          {{ _ocp_infra_metal_ui_image }} is not loaded. The deploy play loads
+          container_images/ocp-metal-ui-engine-bundle.tar before this role.
+
+    - name: Create the metal UI state directory
+      ansible.builtin.file:
+        path: "{{ _ocp_infra_metal_ui_state_dir }}"
+        state: directory
+        owner: "{{ _ocp_infra_metal_ui_user }}"
+        group: "{{ _ocp_infra_metal_ui_user }}"
+        mode: "0755"
+
+    - name: Create the metal UI TLS directory
+      ansible.builtin.file:
+        path: "{{ _ocp_infra_metal_ui_tls_dir }}"
+        state: directory
+        owner: "{{ _ocp_infra_metal_ui_user }}"
+        group: "{{ _ocp_infra_metal_ui_user }}"
+        mode: "0700"
+
+    - name: Check for the metal UI certificate
+      ansible.builtin.stat:
+        path: "{{ _ocp_infra_metal_ui_tls_dir }}/tls.crt"
+      register: _ui_cert
+
+    - name: Create the metal UI certificate
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:3072
+          - -sha256
+          - -days
+          - "365"
+          - -nodes
+          - -keyout
+          - "{{ _ocp_infra_metal_ui_tls_dir }}/tls.key"
+          - -out
+          - "{{ _ocp_infra_metal_ui_tls_dir }}/tls.crt"
+          - -subj
+          - "/CN={{ _ocp_infra_metal_ui_hostname }}"
+          - -addext
+          - "subjectAltName=DNS:localhost,DNS:{{ _ocp_infra_metal_ui_hostname }},IP:127.0.0.1,IP:{{ _ocp_infra_metal_ui_bind_address }}"  # yamllint disable-line rule:line-length
+      when: not _ui_cert.stat.exists
+
+    - name: Give the metal UI certificate to its user
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: "{{ _ocp_infra_metal_ui_user }}"
+        group: "{{ _ocp_infra_metal_ui_user }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ _ocp_infra_metal_ui_tls_dir }}/tls.crt", mode: "0644" }
+        - { path: "{{ _ocp_infra_metal_ui_tls_dir }}/tls.key", mode: "0600" }
+
+    - name: Deploy the metal UI service
+      ansible.builtin.template:
+        src: ocp-metal-ui.service.j2
+        dest: "/etc/systemd/system/{{ _ocp_infra_metal_ui_service_name }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Read the metal UI unit
+      ansible.builtin.slurp:
+        src: "/etc/systemd/system/{{ _ocp_infra_metal_ui_service_name }}.service"
+      register: _ui_unit_text
+
+    - name: Require the metal UI to use the host network and PostgreSQL env file
+      ansible.builtin.assert:
+        that:
+          - "'--network host' in _ui_unit_body"
+          - "'--env HOST=' ~ _ocp_infra_metal_ui_bind_address in _ui_unit_body"
+          - "'--env PORT=' ~ _ocp_infra_metal_ui_port in _ui_unit_body"
+          - "':Z' in _ui_unit_body"
+          - "'EnvironmentFile=-' ~ _ocp_infra_metal_ui_db_env_file in _ui_unit_body"
+          - "'--env-file ' ~ _ocp_infra_metal_ui_db_env_file in _ui_unit_body"
+          - "'DATABASE_PATH' not in _ui_unit_body"
+          - "'sqlite3' not in _ui_unit_body"
+        fail_msg: >-
+          The metal UI unit must use the host network on
+          {{ _ocp_infra_metal_ui_bind_address }}:{{ _ocp_infra_metal_ui_port }},
+          load DATABASE_URL from {{ _ocp_infra_metal_ui_db_env_file }},
+          and never configure legacy SQLite DATABASE_PATH.
+      vars:
+        _ui_unit_body: "{{ _ui_unit_text.content | b64decode }}"
+
+    - name: Open the metal UI port
+      ansible.posix.firewalld:
+        zone: public
+        port: "{{ _ocp_infra_metal_ui_port }}/tcp"
+        permanent: true
+        state: enabled
+        immediate: true
+      notify: Restart firewalld
+
+    - name: Reload firewalld
+      ansible.builtin.systemd_service:
+        name: firewalld
+        state: reloaded
+
+    - name: Enable the metal UI service
+      ansible.builtin.systemd_service:
+        name: "{{ _ocp_infra_metal_ui_service_name }}"
+        daemon_reload: true
+        enabled: true
+        state: started

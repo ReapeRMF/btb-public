@@ -1,0 +1,9 @@
+---
+# Builds the images this project authors. Not run by site.yml.
+- name: Build authored container images
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: btb
+      vars:
+        btb_action: build_images

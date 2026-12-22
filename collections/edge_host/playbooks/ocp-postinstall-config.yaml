@@ -1,0 +1,45 @@
+- hosts: edge_mirror_registry
+  become: true
+  environment:
+    PATH: "/usr/local/bin:{{ lookup('env', 'PATH') }}"
+  vars_files:
+    # Defined in group_vars/all/site.yml
+    - "{{ global_vars_file }}"
+    # Defined in host_vars/edge.yaml
+    - "{{ edge_vars_file }}"
+
+  pre_tasks:
+    # Step 04's install directory is only a default for the ocpadmin role. An
+    # inventory value or -e of ocp_cluster_admin_user_ocp_install_dir is kept.
+    - name: Use the step 04 install directory when none was given
+      ansible.builtin.set_fact:
+        ocp_cluster_admin_user_ocp_install_dir: >-
+          {{ ocp_post_install_ocp_install_dir if ocp_post_install_ocp_install_dir is defined
+             else ocp_cluster.install_dir }}
+      when: ocp_cluster_admin_user_ocp_install_dir is not defined
+      run_once: true
+
+  tasks:
+    - name: Apply ocp_cluster_post_install role
+      ansible.builtin.include_role:
+        name: ocp_cluster_post_install
+      vars:
+        # Configuration root is defined in group_vars/all/site.yml
+        ocp_cluster_post_install_ocp_config_staging_root_dir: "{{ ocp_post_install_ocp_config_staging_root_dir if ocp_post_install_ocp_config_staging_root_dir is defined else config_root_path }}"  # yamllint disable-line rule:line-length
+
+        # Pull from the global_vars_file and set the ocp_cluster_post_install role variables
+        ocp_cluster_post_install_site_domain_name: "{{ ocp_post_install_site_domain_name if ocp_post_install_site_domain_name is defined else network.domain_name }}"  # yamllint disable-line rule:line-length
+
+        # Pull from the edge_vars_file and set the ocp_cluster_post_install role variables
+        ocp_cluster_post_install_ocp_cluster_name: "{{ ocp_post_install_ocp_cluster_name if ocp_post_install_ocp_cluster_name is defined else ocp_cluster.name }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_post_install_ocp_install_dir: "{{ ocp_post_install_ocp_install_dir if ocp_post_install_ocp_install_dir is defined else ocp_cluster.install_dir }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_post_install_ocp_imageset_resources_dir: "{{ ocp_post_install_ocp_imageset_resources_dir if ocp_post_install_ocp_imageset_resources_dir is defined else ocp_cluster.imageset_resources_dir }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_post_install_catalog_sources: "{{ ocp_post_install_catalog_sources if ocp_post_install_catalog_sources is defined else ocp_cluster.operator_catalog_sources }}"  # yamllint disable-line rule:line-length
+
+    # Creates the ocpadmin cluster-admin user once the cluster answers. It has its
+    # own readiness wait and does not use the kubeadmin login above. The flag
+    # ocp_cluster_admin_user_enabled (default true) turns it off.
+    - name: Apply ocp_cluster_admin_user role
+      ansible.builtin.include_role:
+        name: ocp_cluster_admin_user
+      when: ocp_cluster_admin_user_enabled | default(true) | bool

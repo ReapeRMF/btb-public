@@ -1,0 +1,33 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_imageset_mirror_imageset_mode: "{{ mirror_imageset_mode | default('d2m') }}"
+ocp_imageset_mirror_imageset_cache_dir: "{{ mirror_imageset_cache_dir | default('/tmp/oc-mirror/cache') }}"
+ocp_imageset_mirror_imageset_tmp_dir: "{{ mirror_imageset_tmp_dir | default('/tmp') }}"
+ocp_imageset_mirror_imageset_config_file: "{{ mirror_imageset_config_file | default('/var/ocp/ocp-isc.yaml') }}"
+ocp_imageset_mirror_imageset_auth_file: "{{ mirror_imageset_auth_file | default('/var/ocp/mirror-push.json') }}"
+ocp_imageset_mirror_imageset_input_file: "{{ mirror_imageset_input_file | default('file://var/ocp') }}"
+ocp_imageset_mirror_imageset_source: "{{ mirror_imageset_source | default('file:///var/ocp') }}"
+ocp_imageset_mirror_imageset_destination: "{{ mirror_imageset_destination | default('docker://localhost') }}"
+
+ocp_imageset_mirror_imageset_oc_mirror_executable: >-
+  {{ mirror_imageset_oc_mirror_executable | default('/usr/local/bin/oc-mirror') }}
+ocp_imageset_mirror_imageset_oc_mirror_version: "{{ mirror_imageset_oc_mirror_version | default('v2') }}"
+ocp_imageset_mirror_imageset_oc_mirror_log_file: >-
+  {{ mirror_imageset_oc_mirror_log_file | default('/tmp/oc-mirror.log') }}
+
+# The pre-prefix names the aliases above read. tasks/deprecated-names.yaml
+# reports which of them are set. Exact names, because some prefixes are
+# shared with variables of other roles.
+_ocp_imageset_mirror_imageset_deprecated_names:
+  - mirror_imageset_auth_file
+  - mirror_imageset_cache_dir
+  - mirror_imageset_config_file
+  - mirror_imageset_destination
+  - mirror_imageset_input_file
+  - mirror_imageset_mode
+  - mirror_imageset_oc_mirror_executable
+  - mirror_imageset_oc_mirror_log_file
+  - mirror_imageset_oc_mirror_version
+  - mirror_imageset_source
+  - mirror_imageset_tmp_dir

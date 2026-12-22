@@ -1,0 +1,41 @@
+tftp_image: localhost/tftp:latest
+
+# Host podman. The edge play does not replace this.
+tftp_podman_cmd:
+  - podman
+
+# genesisIp from group_vars/ocp.yml, port 69. The fallback is the
+# kickstart address.
+tftp_listen_address: "{{ (genesisIp | default('192.0.2.10', true)) ~ ':69' }}"
+
+# The edge installer does not PXE-boot the RHEL 9.7 installer.
+# DNS, DHCP, and TFTP containers start without these files.
+# A seed that still serves that installer sets tftp_publish_rhel97
+# true. The kernel and initrd live outside this tree, in
+# ~/artifacts/pxe/rhel-9.7. They are not Git LFS and they are not
+# inside an image build.
+tftp_rhel97_dir: "{{ lookup('env', 'HOME') }}/artifacts/pxe/rhel-9.7"
+tftp_publish_rhel97: false
+
+# Directory the TFTP service serves, and the unit file the role writes.
+# tftp_apply_runtime checks podman, stops the host socket, opens the
+# firewall, and starts the unit. Set it false to write only those files.
+tftp_root: /var/lib/tftpboot
+tftp_unit_path: /etc/systemd/system/tftp.service
+tftp_apply_runtime: true
+
+# stage-ipxe.yaml copies ipxe.pxe and ipxe.efi here. The default
+# follows tftp_root, so one path moves the service and these files
+# together. Set tftp_ipxe_root to stage the binaries somewhere else.
+# That does not move the service.
+tftp_ipxe_root: "{{ tftp_root }}"
+tftp_ipxe_http_dir: /var/www/html/ipxe
+tftp_ipxe_payload_dir: ""
+
+# UEFI member the edge stages as ipxe.efi. The default snponly uses the
+# firmware SNP driver (ipxeboot/x86_64/snponly.efi). Set ipxe_efi_build
+# in the edge host or group inventory (host_vars or group_vars). full
+# is opt-in where SNP misbehaves and uses iPXE's own NIC drivers
+# (ipxeboot/x86_64/ipxe.efi). Switching the driver has caused boot
+# failures. The seed does not choose this. DHCP still offers ipxe.efi.
+ipxe_efi_build: snponly

@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  author: ReapeRMF
+  description: >-
+    Boot OpenShift cluster nodes from the agent ISO with HPE iLO Redfish
+    virtual media, or print manual instructions. Never reboots a node for a
+    finished install or an ISO it already booted.
+  license: MIT-0
+  min_ansible_version: "2.14"
+# No hard dependencies. redfish_virtual_media needs HTTPS access to each
+# iLO and an ISO URL the iLO can fetch (ocp_cluster_agent_iso publishes one).
+dependencies: []

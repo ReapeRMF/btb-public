@@ -1,0 +1,26 @@
+# Create the ocpadmin cluster-admin user on an installed OpenShift cluster.
+# Runs on its own and is also called from ocp-postinstall-config.yaml.
+#
+#   ansible-playbook -i hosts.yml playbooks/ocp-cluster-admin-user.yaml
+#
+# The installer directory comes from, in this order: -e or inventory
+# ocp_cluster_admin_user_ocp_install_dir (or ocp_cluster_admin_user_kubeconfig),
+# then ocp_cluster.install_dir from the edge vars when those are loaded (the
+# collection's own inventory does that). -e ocp_cluster_admin_user_hosts=<group>
+# runs it somewhere other than the edge host. -e ocp_cluster_admin_user_enabled=false
+# skips the role.
+- name: Create the ocpadmin cluster-admin user
+  hosts: "{{ ocp_cluster_admin_user_hosts | default('edge_mirror_registry') }}"
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Use the edge install directory when none was given
+      ansible.builtin.set_fact:
+        ocp_cluster_admin_user_ocp_install_dir: "{{ ocp_cluster.install_dir }}"
+      when:
+        - ocp_cluster_admin_user_ocp_install_dir is not defined
+        - ocp_cluster.install_dir is defined
+  tasks:
+    - name: Apply ocp_cluster_admin_user role
+      ansible.builtin.include_role:
+        name: ocp_cluster_admin_user

@@ -1,0 +1,214 @@
+---
+# Before any repository syncs. Both modes write the request the closure
+# check reads after the sync (reposync_closure.yml). Trimmed mode then
+# chooses the RPMs to keep.
+# scripts/repo_trim.py runs in the pinned UBI9 image so the dependency
+# solver is RHEL 9's dnf (the edge's), whatever dnf the builder has. It
+# reads only repository metadata. It writes <repo id>.include, which
+# reposync.yml turns into includepkgs=, plus the comps and modules
+# metadata createrepo_c puts back. No root is needed.
+
+- name: Require a known reposync mode
+  ansible.builtin.assert:
+    that:
+      - btb_reposync_mode in ['trimmed', 'full']
+    fail_msg: >-
+      btb_reposync_mode must be trimmed (the default) or full.
+      Got {{ btb_reposync_mode }}.
+
+# These inputs reach the selection as JSON. A wrong type (a string for
+# btb_packages_extra, a list for btb_package_exact) would otherwise fail
+# much later with an odd Jinja error.
+- name: Require well formed package list inputs
+  ansible.builtin.assert:
+    that:
+      - btb_packages_extra | default([]) is sequence
+      - btb_packages_extra | default([]) is not string
+      - btb_packages_extra | default([]) is not mapping
+      - btb_packages_extra | default([]) | reject('string') | list | length == 0
+      - btb_package_floors | default({}) is mapping
+      - btb_package_floors | default({}) | dict2items | map(attribute='value') | reject('string') | list | length == 0
+      - btb_package_exact | default({}) is mapping
+      - btb_package_exact | default({}) | dict2items | map(attribute='value') | reject('string') | list | length == 0
+      - btb_packages | default({}) is mapping
+      - btb_packages_optional | default([]) is sequence
+      - btb_packages_optional | default([]) is not string
+      - btb_reposync_closure_check | default(true) is boolean
+    fail_msg: >-
+      btb_packages_extra must be a list of package names (strings), for
+      example [htop, "@development"]. btb_package_floors and
+      btb_package_exact must map a package name to a version string, for
+      example {ansible-core: "2.14.18"}. Quote versions so YAML keeps
+      them strings. btb_reposync_closure_check must be true or false.
+
+# A leftover list from an earlier run must never be read as this run's.
+- name: Forget the skipped optional package list of an earlier run
+  ansible.builtin.file:
+    path: "{{ btb_trim_dir }}/skipped-optional.txt"
+    state: absent
+
+- name: Find the Red Hat entitlement certificate for the selection
+  ansible.builtin.find:
+    paths: /etc/pki/entitlement
+    patterns: "*.pem"
+    excludes: "*-key.pem"
+  register: _btb_trim_entitlement
+
+- name: Remember which repositories fetch syncs
+  ansible.builtin.set_fact:
+    _btb_trim_cdn: "{{ _btb_trim_entitlement.matched | default(0) | int == 1 }}"
+    _btb_trim_roots: >-
+      {{
+        ((btb_packages | default({})).values() | flatten)
+        + (btb_packages_extra | default([]))
+      }}
+    # One entry per btb_packages key, plus the site additions. Each is
+    # resolved as its own install, because each installs on its own host.
+    _btb_trim_sources: >-
+      {{ (btb_packages | default({}))
+         | combine({'btb_packages_extra': btb_packages_extra | default([])}
+                   if (btb_packages_extra | default([]) | length > 0) else {}) }}
+
+- name: Create the selection directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ btb_trim_dir }}"
+    - "{{ btb_trim_dir }}/selection"
+    - "{{ btb_trim_dir }}/dnf-cache"
+
+- name: Require the RHEL DVD when BaseOS and AppStream come from it
+  ansible.builtin.stat:
+    path: "{{ rhel_dvd_file }}"
+  register: _btb_trim_dvd
+  when: not (_btb_trim_cdn | bool)
+
+- name: Stop when EPEL's RHEL dependencies cannot be resolved
+  ansible.builtin.assert:
+    that:
+      - _btb_trim_dvd.stat.exists | default(false)
+    fail_msg: >-
+      This host has no entitlement certificate, so BaseOS and AppStream
+      come from the RHEL DVD. The EPEL selection and the closure check
+      read that DVD's repodata to resolve EPEL's RHEL dependencies, and
+      {{ rhel_dvd_file }} is missing. Put the DVD there (fetch stages
+      MariaDB from it too). Nothing was downloaded.
+  when: not (_btb_trim_cdn | bool)
+
+- name: Copy the DVD repodata out of the ISO
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/repo_trim.py"
+      - dvd-repodata
+      - --iso
+      - "{{ rhel_dvd_file }}"
+      - --tree
+      - "{{ item.dvd_tree }}"
+      - --dest
+      - "{{ btb_trim_dir }}/dvd/{{ item.dvd_tree }}"
+  loop: "{{ yum_repos | selectattr('dvd_tree', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.dvd_tree }}"
+  changed_when: false
+  check_mode: false
+  when: not (_btb_trim_cdn | bool)
+
+- name: Start the repository list for the selection
+  ansible.builtin.set_fact:
+    _btb_trim_repos: []
+
+# A synced repository is read from its upstream URL. A CDN repository
+# this host cannot sync is read from the DVD repodata, so the solver
+# still sees the RHEL packages EPEL depends on.
+- name: Add each synced repository to the selection
+  ansible.builtin.set_fact:
+    _btb_trim_repos: >-
+      {{ _btb_trim_repos + [{'id': item.id, 'baseurl': item.baseurl, 'sync': true}
+         | combine(_btb_trim_ssl if item.auth == 'redhat-cdn' else {})] }}
+  vars:
+    _btb_trim_cert: "{{ (_btb_trim_entitlement.files | default([{}]))[0].path | default('') | basename }}"
+    _btb_trim_ssl:
+      sslclientcert: "/run/btb-entitlement/{{ _btb_trim_cert }}"
+      sslclientkey: "/run/btb-entitlement/{{ _btb_trim_cert | regex_replace('\\.pem$', '-key.pem') }}"
+      sslcacert: /run/btb-rhsm-ca/redhat-uep.pem
+  loop: "{{ yum_repos }}"
+  loop_control:
+    label: "{{ item.id }}"
+  when: item.auth != 'redhat-cdn' or (_btb_trim_cdn | bool)
+
+- name: Add the DVD repodata for each repository fetch does not sync
+  ansible.builtin.set_fact:
+    _btb_trim_repos: >-
+      {{ _btb_trim_repos + [{'id': item.id, 'baseurl': 'file:///work/dvd/' ~ item.dvd_tree,
+                             'sync': false}] }}
+  loop: "{{ yum_repos }}"
+  loop_control:
+    label: "{{ item.id }}"
+  when:
+    - item.auth == 'redhat-cdn'
+    - not (_btb_trim_cdn | bool)
+    - item.dvd_tree is defined
+
+- name: Write the selection request
+  ansible.builtin.copy:
+    dest: "{{ btb_trim_dir }}/request.json"
+    mode: "0644"
+    content: "{{ _btb_trim_request | to_nice_json }}\n"
+  vars:
+    _btb_trim_request:
+      roots: "{{ _btb_trim_roots | unique }}"
+      sources: "{{ _btb_trim_sources }}"
+      optional: "{{ btb_packages_optional | default([]) }}"
+      optional_notes: "{{ btb_packages_optional_notes | default({}) }}"
+      floors: "{{ btb_package_floors | default({}) }}"
+      exact: "{{ btb_package_exact | default({}) }}"
+      cachedir: /work/dnf-cache
+      module_platform_id: platform:el9
+      repos: "{{ _btb_trim_repos }}"
+
+- name: Make the pinned UBI9 image available
+  ansible.builtin.include_tasks: ubi_image.yml
+
+# The volumes are the scripts (read only), the selection scratch, and on
+# a CDN host the entitlement certificate and Red Hat CA (read only).
+# label=disable lets the container read them without podman relabeling
+# any host path. the maintainer chose to keep it (Dec 9, 2026) rather than
+# relabel mounts or copy inputs into a :Z scratch dir: the checkout can
+# sit in the operator's home, and the entitlement is a system dir that
+# must not be relabeled. The container runs as the operator (rootless
+# podman), mounts are read only except the btb-owned scratch, and it
+# only reads repository metadata.
+- name: Choose the RPMs to keep
+  ansible.builtin.command:
+    argv: >-
+      {{
+        ['podman', 'run', '--rm', '--security-opt', 'label=disable']
+        + (['--volume', '/etc/pki/entitlement:/run/btb-entitlement:ro',
+            '--volume', '/etc/rhsm/ca:/run/btb-rhsm-ca:ro']
+           if (_btb_trim_cdn | bool) else [])
+        + ['--volume', btb_root ~ '/scripts:/btb:ro',
+           '--volume', btb_trim_dir ~ ':/work',
+           btb_ubi_image,
+           'python3', '/btb/repo_trim.py', 'select',
+           '--request', '/work/request.json',
+           '--out', '/work/selection',
+           '--skipped', '/work/skipped-optional.txt']
+      }}
+  register: _btb_trim_select
+  changed_when: false
+  check_mode: false
+  when: btb_reposync_mode == 'trimmed'
+
+- name: Show what the trimmed sync keeps
+  ansible.builtin.debug:
+    msg: "{{ _btb_trim_select.stdout_lines + _btb_trim_select.stderr_lines }}"
+  when: btb_reposync_mode == 'trimmed'
+
+# A real [WARNING] for each optional package the trim dropped, shown now
+# so it is known before the long download, and again at the end of fetch.
+- name: Warn about optional packages the trim dropped
+  ansible.builtin.include_tasks: reposync_skipped_warn.yml
+  when: btb_reposync_mode == 'trimmed'

@@ -1,0 +1,128 @@
+---
+# Copy the builder automation onto an existing OEMDRV volume.
+# Does not partition, rewrite the bootloader, replace the kickstart,
+# or copy archives. The operator names the whole disk.
+
+- name: Require an explicit refresh and a target device
+  ansible.builtin.assert:
+    that:
+      - btb_refresh_automation | default(false) | bool
+      - target_device is defined
+      - target_device | length > 0
+    fail_msg: >-
+      Refusing to refresh. Pass -e btb_refresh_automation=true
+      -e target_device=/dev/sdX. The disk that holds / is refused.
+      Partitions, boot files, the kickstart, and archives stay in place.
+
+- name: Resolve the named device
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os, sys
+        name = sys.argv[1]
+        if not name.startswith("/"):
+            name = "/dev/" + name
+        path = os.path.realpath(name)
+        if not os.path.exists(path):
+            sys.exit(name + " does not exist")
+        print(path)
+      - "{{ target_device }}"
+  register: btb_resolved_device
+  changed_when: false
+  check_mode: false
+
+- name: Read the named device
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - -d
+      - -J
+      - -o
+      - NAME,SERIAL,TRAN,MODEL,SIZE,TYPE
+      - "{{ btb_resolved_device.stdout | trim }}"
+  register: btb_device_json
+  changed_when: false
+  check_mode: false
+
+- name: Remember the device
+  ansible.builtin.set_fact:
+    btb_device: "{{ btb_resolved_device.stdout | trim }}"
+    btb_target: "{{ (btb_device_json.stdout | from_json).blockdevices[0] }}"
+
+- name: Stop unless the path is one whole disk
+  ansible.builtin.assert:
+    that:
+      - btb_target.type == 'disk'
+    fail_msg: >-
+      {{ btb_device }} is a {{ btb_target.type }}, not a whole disk.
+      Name the disk, for example /dev/sdb. The disk was not changed.
+
+- name: Remember the serial when the disk has one
+  ansible.builtin.set_fact:
+    btb_serial: "{{ btb_target.serial | default('-', true) }}"
+
+- name: Refuse a serial on the local list
+  ansible.builtin.assert:
+    that:
+      - btb_serial == '-' or btb_serial not in (extra_refused_serials | default([]))
+    fail_msg: >-
+      Refusing to refresh {{ btb_device }}.
+      Its serial is in extra_refused_serials. The disk was not changed.
+
+- name: Refuse the disk the machine is running from
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/system-disk.sh"
+      - --check
+      - "{{ btb_device }}"
+      - "{{ btb_serial }}"
+  changed_when: false
+  check_mode: false
+
+- name: Require the UI deploy script
+  ansible.builtin.stat:
+    path: "{{ airgap_ui_src }}/airgap-deploy-bundle.sh"
+  register: btb_ui_script
+
+- name: Stop when the UI deploy script is missing
+  ansible.builtin.assert:
+    that:
+      - btb_ui_script.stat.exists
+      - btb_ui_script.stat.isreg
+      - btb_ui_script.stat.size > 0
+    fail_msg: >-
+      {{ airgap_ui_src }}/airgap-deploy-bundle.sh is missing.
+      Set AIRGAP_UI_SRC. The disk was not changed.
+
+- name: Read the target serial again before the refresh
+  ansible.builtin.command: lsblk -d -n -o SERIAL {{ btb_device }}
+  register: btb_serial_before_write
+  changed_when: false
+  check_mode: false
+
+- name: Stop if the device node changed before the refresh
+  ansible.builtin.assert:
+    that:
+      - (btb_serial_before_write.stdout | trim | default('-', true)) == btb_serial
+    fail_msg: >-
+      {{ btb_device }} serial is {{ btb_serial_before_write.stdout | trim }},
+      not {{ btb_serial }}. The disk was not changed.
+
+- name: Copy automation onto the existing OEMDRV volume
+  ansible.builtin.command:
+    argv:
+      - /bin/bash
+      - "{{ btb_root }}/scripts/as-root.sh"
+      - /bin/bash
+      - "{{ btb_root }}/scripts/refresh-automation.sh"
+      - "{{ btb_device }}"
+      - "{{ btb_root }}"
+      - "{{ airgap_ui_src }}"
+  environment:
+    BTB_REFUSED_SERIALS: "{{ extra_refused_serials | default([]) | join(' ') }}"
+    BTB_PROGRESS_LOG: "{{ btb_root }}/cache/refresh-automation.log"
+  register: btb_refresh
+  changed_when: btb_refresh.rc == 0

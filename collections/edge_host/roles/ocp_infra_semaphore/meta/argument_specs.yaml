@@ -1,0 +1,23 @@
+---
+argument_specs:
+  main:
+    short_description: Install Semaphore and its MariaDB bundle.
+    description:
+      - semaphore_enabled defaults to false; set true to opt back in during transition.
+      - When false, skip Semaphore and run ansible-playbook on the host.
+      - This spec lists the flag only. The rest of the role interface is a follow-up.
+    options:
+      semaphore_enabled:
+        type: bool
+        required: false
+        default: false
+        description: >-
+          Install Semaphore and MariaDB.
+          When false, skip the bundle and run ansible-playbook on the host.
+      vault_semaphore_os_user_password_hash:
+        type: str
+        required: false
+        description: >-
+          sha512-crypt hash from group_vars/all/vault_semaphore.yml.
+          No default. Required when semaphore_enabled is true.
+          The value must be a sha512-crypt hash.

@@ -1,0 +1,256 @@
+---
+# Real locations. site.yml only tests them. fetch.yml and build_images.yml
+# download and build later.
+
+openshift_mirror: https://mirror.openshift.com/pub/openshift-v4/x86_64
+
+# OpenShift releases and their RHCOS ISOs are one list in versions.yml.
+# Every release downloads these three client archives with its ISO.
+openshift_client_files:
+  - openshift-client-linux-amd64-rhel9.tar.gz
+  - openshift-install-rhel9-amd64.tar.gz
+  - oc-mirror.rhel9.tar.gz
+
+yum_repos:
+  - id: rhel-9-for-x86_64-baseos-rpms
+    baseurl: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os
+    auth: redhat-cdn
+    dest: html/pub/repos/rhel-9-for-x86_64-baseos-rpms
+    dvd_tree: BaseOS
+  - id: rhel-9-for-x86_64-appstream-rpms
+    baseurl: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os
+    auth: redhat-cdn
+    dest: html/pub/repos/rhel-9-for-x86_64-appstream-rpms
+    dvd_tree: AppStream
+  - id: epel
+    baseurl: https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64
+    auth: none
+    dest: html/pub/repos/epel
+
+rhel_dvd:
+  filename: rhel-9.8-x86_64-dvd.iso
+  download_page: https://access.redhat.com/downloads/content/479/ver=/rhel---9/9.8/x86_64/product-software
+  note: >
+    Binary DVD. Red Hat does not publish an anonymous file URL.
+    Set rhel_dvd_url to a direct URL when you have one. The installer
+    tree (BaseOS, AppStream, images, EFI, isolinux, .treeinfo) is
+    extracted from this ISO. html/pub/repos is a reposync when this
+    host has a CDN certificate. Without that certificate, the btb
+    role hardlinks this DVD's BaseOS and AppStream trees into those
+    repository paths. That copy is the DVD snapshot.
+
+# Collections copied to html/pub/ansible/collections on the drive. This
+# is the only collection pin list. The kickstart installs every tarball
+# in that directory on the edge with ansible-galaxy --offline. The
+# legacy connected seed (seed_airgap_bundle.yml) downloads this same
+# list, and deploy_airgap_bastion.yml installs it on genesis.
+#
+# sha256 is of the Galaxy artifact at
+# https://galaxy.ansible.com/download/<namespace>-<name>-<version>.tar.gz.
+# The seed fails closed on a mismatch. requires_ansible is copied from
+# the collection's meta/runtime.yml. The edge runs ansible-core 2.14.18
+# (RHEL 9.8), so every edge-used pin must allow it. A test checks that.
+# The versions of collections that collections/edge_host/requirements.yml
+# lists must equal the versions here, so CI and the edge match.
+host_collections:
+  - namespace: community
+    name: libvirt
+    version: "2.3.0"
+    sha256: "2add3024178a3b98fc0a4faccb8aaeb276b5867dae10f0d8659a908ac2e00af9"
+    requires_ansible: ">=2.9.10"
+  # Not used by any play or role in this repo, so no edge play loads it.
+  # 2.9.0 requires Ansible >=2.16, which the edge ansible-core 2.14.18
+  # does not meet. No vmware.vmware release supports 2.14 (1.x requires
+  # >=2.15). It stays staged because dropping it changes the drive
+  # content. The collection test lists it as the one known exception.
+  - namespace: vmware
+    name: vmware
+    version: "2.9.0"
+    sha256: "6761d3e69bcf828745edebe442566095bb45deb4e5b8a130c3197421a6e45a98"
+    requires_ansible: ">=2.16.0"
+  # 2.4.2 is the version CI installs. The previous pin, 6.5.0, requires
+  # Ansible >=2.16 and does not load on the edge ansible-core 2.14.18.
+  # The newest release that does (4.0.0, >=2.14) would change CI too.
+  - namespace: kubernetes
+    name: core
+    version: "2.4.2"
+    sha256: "fe676c60bcf38a3244cd594f8b2099fbf264b6727a425cdaef437cf3934c89b5"
+    requires_ansible: ">=2.9.17"
+  - namespace: freeipa
+    name: ansible_freeipa
+    version: "1.17.0"
+    sha256: "e599b881eb2668fa30e368474fc8769e2904d01485a749c8327f76864b941e5f"
+    requires_ansible: ">=2.14.0"
+  - namespace: containers
+    name: podman
+    version: "1.20.2"
+    sha256: "8d848b434056fdfd2ec02283a614314074b1d5c645c692cb7fa139e684b2e3ac"
+    requires_ansible: ">=2.8"
+  - namespace: community
+    name: mysql
+    version: "5.0.2"
+    sha256: "5ef7ef0749d708215e333aff9b0c93489519f0126ef34679f95dd7bd0ec15960"
+    requires_ansible: ">=2.9.10"
+  # MariaDB requires this collection. Its role calls
+  # ansible.mysql.mysql_user, mysql_db, and mysql_query.
+  # community.mysql 5.0.2 only redirects those names here.
+  # 4.2.1 requires Ansible >=2.9.10. 5.2.0 requires Ansible >=2.16,
+  # so 5.2.0 fails on the edge host's ansible-core 2.14.
+  # The kickstart names ansible-mysql-4.2.1.tar.gz.
+  - namespace: ansible
+    name: mysql
+    version: "4.2.1"
+    sha256: "1e6aecc7445190afc53a6d848bad6ec64c2c85e4e2559dcc1f9e52e24c867d1c"
+    requires_ansible: ">=2.9.10"
+  # 2.26.9 loads on ansible-core 2.14. The newer releases do not.
+  - namespace: community
+    name: crypto
+    version: "2.26.9"
+    sha256: "4401e4e8c4f04b1f4546941532e80c3a12ff661fd11d82cd3d47153763791a11"
+    requires_ansible: ">=2.9.10"
+  # 8.3.0 is the version CI installs and the one ilo_pxe_prep is written
+  # and tested against. The previous pin, 9.5.13, also loads on 2.14
+  # (requires >=2.13) but is not what CI exercises. Every
+  # community.general module the repo calls exists in 8.3.0 with the
+  # parameters used.
+  - namespace: community
+    name: general
+    version: "8.3.0"
+    sha256: "362915ba367687c12e44c215c80ea3f80c78247f1a732310ed8f8d8f997ecfdd"
+    requires_ansible: ">=2.13.0"
+  # Stays staged even though nothing in the repo calls it.
+  # community.general 9.x declared it as a dependency; 8.3.0 does not.
+  # Dropping it would change what the kickstart installs.
+  - namespace: community
+    name: library_inventory_filtering_v1
+    version: "1.1.5"
+    sha256: "cbb9e86c5b1720df21e940cedcd2f3e1226c38262623e090a883712610733851"
+    requires_ansible: ">=2.9.10"
+  # 1.5.4 requires Ansible >=2.9. The EPEL package is 1.6.2 and requires
+  # Ansible >=2.15, so the RHEL 9.8 host does not install that RPM.
+  # The kickstart names ansible-posix-1.5.4.tar.gz.
+  - namespace: ansible
+    name: posix
+    version: "1.5.4"
+    sha256: "6dc970c9350e7c54e628dc0704631a41ebfd5056b6ab05a566155d8c999217e9"
+    requires_ansible: ">=2.9"
+  # 2.8.1 requires Ansible >=2.14, which matches the DVD ansible-core.
+  - namespace: infra
+    name: quay_configuration
+    version: "2.8.1"
+    sha256: "60c2c6242ae98e696edafa041809c4df1a3881ab8e98c0d9a3c4bd19ea1e15ea"
+    requires_ansible: ">=2.14.0"
+
+# Source repository. Galaxy publishes infra.quay_configuration.
+# The host stage uses 2.8.1.
+quay_configuration_git: https://github.com/redhat-cop/quay_configuration
+quay_configuration_versions:
+  - "2.8.1"
+
+# Images pulled from a registry, then saved under the drive path.
+# Selected images take repository plus version_key. versions.py builds
+# pull from versions.yml. A version_key value may be latest.
+# tag_as latest stores repository:latest.
+# tag_as version stores repository:<version>.
+# Quay 3.17, Clair 3.17, redis-6, and postgresql-15 stay as literal
+# pulls. Roles still name those archives.
+container_pulls:
+  - name: postgresql
+    repository: registry.access.redhat.com/hi/postgresql
+    version_key: postgresql_version
+    tag_as: latest
+    auth: none
+    save: html/pub/images/postgresql/postgresql.tar
+  - name: valkey
+    repository: registry.access.redhat.com/hi/valkey
+    version_key: valkey_version
+    tag_as: latest
+    auth: none
+    save: html/pub/images/valkey/valkey.tar
+  - name: quay-3.18
+    repository: registry.redhat.io/quay/quay-rhel9
+    version_key: quay_version
+    tag_as: version
+    auth: redhat
+    save: html/pub/images/quay/quay-rhel9-3-18-0.tar
+  - name: quay-3.18-unversioned
+    repository: registry.redhat.io/quay/quay-rhel9
+    version_key: quay_version
+    tag_as: version
+    auth: redhat
+    save: html/pub/images/quay/quay-rhel9.tar
+  - name: quay-3.17
+    pull: registry.redhat.io/quay/quay-rhel9:v3.17.0
+    tag_as: registry.redhat.io/quay/quay-rhel9:v3.17.0
+    auth: redhat
+    save: html/pub/images/quay/quay-rhel9-3-17-0.tar
+  - name: clair-3.18
+    repository: registry.redhat.io/quay/clair-rhel9
+    version_key: clair_version
+    tag_as: version
+    auth: redhat
+    save: html/pub/images/quay/clair-rhel9-3-18-0.tar
+  - name: clair-3.17
+    pull: registry.redhat.io/quay/clair-rhel9:v3.17.0
+    tag_as: registry.redhat.io/quay/clair-rhel9:v3.17.0
+    auth: redhat
+    save: html/pub/images/quay/clair-rhel9-3-17-0.tar
+  - name: clair-unversioned
+    pull: registry.redhat.io/quay/clair-rhel9:v3.17.0
+    tag_as: registry.redhat.io/quay/clair-rhel9:v3.17.0
+    auth: redhat
+    save: html/pub/images/quay/clair-rhel9.tar
+  # The tag is the digest-file key. Fetch pulls repo@sha256 and refuses
+  # a reference that is not in manifest/image-digests.txt.
+  - name: rhel9-redis-6
+    pull: registry.redhat.io/rhel9/redis-6:latest
+    tag_as: registry.redhat.io/rhel9/redis-6:latest
+    auth: redhat
+    save: html/pub/images/rhel9/redis-6.tar
+  - name: rhel9-postgresql-15
+    pull: registry.redhat.io/rhel9/postgresql-15:latest
+    tag_as: registry.redhat.io/rhel9/postgresql-15:latest
+    auth: redhat
+    save: html/pub/images/rhel9/postgresql-15.tar
+
+# Base images for the Containerfiles. These are not copied onto the drive.
+build_bases:
+  - pull: quay.io/centos/centos:stream9
+    auth: none
+    used_by: bind, dhcp, tftp, ipa-builder
+  - pull: docker.io/library/python:3.12-slim
+    auth: none
+    used_by: hw-interrogator
+  - pull: docker.io/library/python:3.13-alpine
+    auth: none
+    used_by: ocp-metal-ui-engine
+
+# Images this automation builds. Outputs land in the drive layout.
+authored_images:
+  - name: ocp-metal-ui-engine
+    tag: localhost/ocp-metal-ui-engine:latest
+    script: "{{ airgap_ui_src }}/airgap-build-bundle.sh"
+    save: html/pub/images/ui/ocp-metal-ui-engine-bundle.tar
+  - name: hw-interrogator
+    tag: local/hw-interrogator:latest
+    containerfile: "{{ btb_root }}/build/hw-interrogator/Containerfile"
+    context: "{{ cache_dir }}/hw-interrogator/context"
+    save: html/pub/images/hw-interrogator/hw-interrogator-image.tar
+    play: collections/drive_builder/playbooks/build_discovery_image.yml
+  - name: ipa-builder
+    tag: local/ipa-builder:latest
+    containerfile: "{{ btb_root }}/build/ipa-builder/Containerfile"
+    context: "{{ btb_root }}/build/ipa-builder"
+    save: html/pub/images/hw-discovery/ipa-builder-image.tar
+  - name: bind
+    tag: localhost/bind:latest
+    script: "{{ btb_root }}/build/services/seed_build-services.sh"
+    save: html/pub/images/services/bind-latest.tar
+  - name: dhcp
+    tag: localhost/dhcp:latest
+    script: "{{ btb_root }}/build/services/seed_build-services.sh"
+    save: html/pub/images/services/dhcp-latest.tar
+  - name: tftp
+    tag: localhost/tftp:latest
+    script: "{{ btb_root }}/build/services/seed_build-services.sh"
+    save: html/pub/images/services/tftp-latest.tar

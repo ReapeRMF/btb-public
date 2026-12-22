@@ -1,0 +1,151 @@
+# Enabled, but is there a configurator RPM on the media? If not, the
+# configurator is skipped with a message instead of failing.
+- name: Look for the configurator RPM on the media
+  ansible.builtin.find:
+    paths: "{{ ocp_cluster_configurator_rpm_dir }}"
+    patterns: "{{ ocp_cluster_configurator_rpm_pattern }}"
+    file_type: file
+  register: _ocp_cluster_configurator_rpms
+  failed_when: false
+
+- name: Remember the configurator RPMs found
+  ansible.builtin.set_fact:
+    _ocp_cluster_configurator_rpm_files: >-
+      {{ _ocp_cluster_configurator_rpms.files | default([]) | map(attribute='path') | sort | list }}
+
+- name: Report that no configurator RPM is on the media
+  ansible.builtin.debug:
+    msg: >-
+      ocp_cluster_configurator_enabled is true, but no
+      {{ ocp_cluster_configurator_rpm_pattern }} is in
+      {{ ocp_cluster_configurator_rpm_dir }}. The configurator is skipped and
+      nothing is installed or changed.
+  when: _ocp_cluster_configurator_rpm_files | length == 0
+
+- name: Install the configurator when its RPM is on the media
+  when: _ocp_cluster_configurator_rpm_files | length > 0
+  block:
+    # The RPM's own requirements and scriptlets are read before anything is
+    # installed. If they need virtualenv (python3-virtualenv, from EPEL, which
+    # needs CodeReady Builder and is not staged), stop here with a message
+    # that names the package, instead of a later dnf or scriptlet error.
+    - name: Read the requirements of the configurator RPM
+      ansible.builtin.command:
+        argv:
+          - rpm
+          - -qp
+          - --requires
+          - "{{ item }}"
+      loop: "{{ _ocp_cluster_configurator_rpm_files }}"
+      register: _ocp_cluster_configurator_requires
+      changed_when: false
+      check_mode: false
+
+    - name: Read the scriptlets of the configurator RPM
+      ansible.builtin.command:
+        argv:
+          - rpm
+          - -qp
+          - --scripts
+          - "{{ item }}"
+      loop: "{{ _ocp_cluster_configurator_rpm_files }}"
+      register: _ocp_cluster_configurator_scripts
+      changed_when: false
+      check_mode: false
+
+    - name: Stop when the configurator RPM needs virtualenv
+      ansible.builtin.assert:
+        that:
+          - (_ocp_cluster_configurator_requires.results
+             + _ocp_cluster_configurator_scripts.results)
+            | map(attribute='stdout') | join('\n')
+            | regex_search('(^|[^A-Za-z0-9_.-])(python3-)?virtualenv([^A-Za-z0-9_-]|$)') is none
+        fail_msg: >-
+          The configurator RPM on the media needs virtualenv
+          (python3-virtualenv), which is not staged: it comes from EPEL and
+          needs CodeReady Builder, which is not synced. Nothing was installed.
+          Either provide python3-virtualenv, or use a configurator RPM
+          that does not need it (the venv can be created with python3 -m venv).
+
+    - name: Install Python3
+      tags: [ocp_cluster_configurator_system]
+      ansible.builtin.package:
+        name:
+          - python3
+          - python3-pip
+        state: present
+
+    - name: Install Configurator RPM
+      tags: [ocp_cluster_configurator_system]
+      ansible.builtin.package:
+        name: ocp-configurator
+        state: present
+
+    # The RPM may ship its own venv. When it does, bin/gunicorn is there and
+    # this task is skipped. Otherwise the venv is created with the built-in
+    # `python3 -m venv` (the venv module is in python3-libs, part of BaseOS),
+    # so python3-virtualenv is not needed. `creates` guards on bin/pip, the
+    # finished product: python3 -m venv writes pyvenv.cfg before it bootstraps
+    # pip, so a failed creation must not look done on the next run.
+    - name: Check whether the collector virtual environment has gunicorn
+      ansible.builtin.stat:
+        path: "{{ ocp_cluster_configurator_collector_python_venv }}/bin/gunicorn"
+      register: _ocp_cluster_configurator_gunicorn
+
+    - name: Create the collector Python virtual environment
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -m
+          - venv
+          - "{{ ocp_cluster_configurator_collector_python_venv }}"
+        creates: "{{ ocp_cluster_configurator_collector_python_venv }}/bin/pip"
+      when: not _ocp_cluster_configurator_gunicorn.stat.exists
+    - name: Create Configurator collector data directory
+      tags: [ocp_cluster_configurator_system]
+      ansible.builtin.file:
+        path: "{{ ocp_cluster_configurator_collector_data_dir }}"
+        owner: "{{ ocp_cluster_configurator_service_user_name }}"
+        group: "{{ ocp_cluster_configurator_service_user_group }}"
+        mode: "0755"
+
+    - name: Create Configurator service user
+      tags: [ocp_cluster_configurator_system]
+      ansible.builtin.user:
+        name: "{{ ocp_cluster_configurator_service_user_name }}"
+        password: "{{ ocp_cluster_configurator_service_user_password }}"
+        system: true
+        shell: /sbin/nologin
+        home: "{{ ocp_cluster_configurator_collector_app_dir }}"
+
+    - name: Create Collector systemd service unit file
+      tags: [ocp_cluster_configurator_system]
+      ansible.builtin.template:
+        src: hw_collector.service.j2
+        dest: "/etc/systemd/system/{{ ocp_cluster_configurator_collector_service_name }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: reload systemd daemon
+
+    - name: Allow Collector port through firewall
+      tags: [ocp_cluster_configurator_system]
+      ansible.posix.firewalld:
+        zone: public
+        permanent: true
+        port: "{{ ocp_cluster_configurator_collector_port}}/tcp"
+        state: enabled
+      notify: restart firewalld
+
+    - name: Reload firewalld
+      tags: [ocp_cluster_configurator_system]
+      ansible.builtin.systemd_service:
+        name: firewalld
+        state: reloaded
+
+    - name: Enable and start Collector service
+      tags: [ocp_cluster_configurator_system]
+      ansible.builtin.systemd_service:
+        name: "{{ ocp_cluster_configurator_collector_service_name }}"
+        state: started
+        enabled: true

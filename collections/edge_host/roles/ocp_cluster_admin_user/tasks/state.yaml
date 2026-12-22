@@ -1,0 +1,182 @@
+# Read-only. Decides what differs and records it in facts. Nothing here
+# writes to the cluster. The stored hash is checked against the current
+# password with htpasswd, so a second run finds nothing to write.
+- name: Read the htpasswd secret
+  ansible.builtin.command:
+    argv: >-
+      {{ _ocp_cluster_admin_user_oc
+         + ['get', 'secret', ocp_cluster_admin_user_secret_name, '-n', 'openshift-config',
+            '--ignore-not-found', '-o', 'json'] }}
+  register: _ocp_cluster_admin_user_secret_current
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Note whether the htpasswd secret exists
+  ansible.builtin.set_fact:
+    _ocp_cluster_admin_user_have_htpasswd: "{{ (_ocp_cluster_admin_user_secret_current.stdout | trim) | length > 0 }}"
+  no_log: true
+
+# The replace in apply.yaml sends this back. Never `oc apply`: it would copy the
+# hash into a last-applied-configuration annotation.
+- name: Keep the resourceVersion of the existing htpasswd secret
+  ansible.builtin.set_fact:
+    _ocp_cluster_admin_user_secret_rv: >-
+      {{ ((_ocp_cluster_admin_user_secret_current.stdout | from_json).metadata | default({}, true)).resourceVersion
+         | default('', true) }}
+  when: _ocp_cluster_admin_user_have_htpasswd
+  no_log: true
+
+- name: Check the stored hash against the current password
+  when: _ocp_cluster_admin_user_have_htpasswd
+  block:
+    - name: Make a private file for the stored hash
+      ansible.builtin.tempfile:
+        state: file
+        prefix: ocpadmin-htpasswd-
+      register: _ocp_cluster_admin_user_verify_file
+      changed_when: false
+      check_mode: false
+
+    - name: Write the stored hash to that file
+      ansible.builtin.copy:
+        content: >-
+          {{ ((_ocp_cluster_admin_user_secret_current.stdout | from_json).data | default({}, true)).htpasswd
+             | default('', true) | b64decode }}
+        dest: "{{ _ocp_cluster_admin_user_verify_file.path }}"
+        mode: "0600"
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Verify the password against the stored hash
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_cluster_admin_user_htpasswd_path }}"
+          - -v
+          - -i
+          - "{{ _ocp_cluster_admin_user_verify_file.path }}"
+          - "{{ ocp_cluster_admin_user_name }}"
+        stdin: "{{ _ocp_cluster_admin_user_password }}"
+      register: _ocp_cluster_admin_user_secret_check
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+  always:
+    - name: Remove the private file
+      ansible.builtin.file:
+        path: "{{ _ocp_cluster_admin_user_verify_file.path }}"
+        state: absent
+      when: _ocp_cluster_admin_user_verify_file.path is defined
+      changed_when: false
+      check_mode: false
+
+- name: Note whether the stored hash matches the password
+  ansible.builtin.set_fact:
+    _ocp_cluster_admin_user_hash_ok: >-
+      {{ _ocp_cluster_admin_user_have_htpasswd
+         and (_ocp_cluster_admin_user_secret_check.rc | default(1)) == 0 }}
+  no_log: true
+
+- name: Hash the password with bcrypt
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_cluster_admin_user_htpasswd_path }}"
+      - -n
+      - -i
+      - -B
+      - -C
+      - "{{ ocp_cluster_admin_user_bcrypt_cost | int }}"
+      - "{{ ocp_cluster_admin_user_name }}"
+    stdin: "{{ _ocp_cluster_admin_user_password }}"
+  register: _ocp_cluster_admin_user_secret_line
+  when: not _ocp_cluster_admin_user_hash_ok
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Describe any hashing problem without the hash
+  ansible.builtin.set_fact:
+    _ocp_cluster_admin_user_hash_problem: >-
+      {{ '' if (_ocp_cluster_admin_user_secret_line.stdout | default('') | trim)
+                is match('^' ~ (ocp_cluster_admin_user_name | regex_escape) ~ ':[$]2[aby][$]')
+         else ('htpasswd exited ' ~ (_ocp_cluster_admin_user_secret_line.rc | default('n/a'))
+               ~ ' without a bcrypt line: '
+               ~ (_ocp_cluster_admin_user_secret_line.stderr | default('') | trim | truncate(200))) }}
+  when: not _ocp_cluster_admin_user_hash_ok
+  no_log: true
+
+- name: Require a bcrypt hash when one is needed
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_admin_user_hash_ok or _ocp_cluster_admin_user_hash_problem == ''
+    fail_msg: >-
+      htpasswd did not produce a bcrypt hash.
+      {{ _ocp_cluster_admin_user_hash_problem | default('') }}
+      Check that {{ ocp_cluster_admin_user_htpasswd_path }} supports -B (httpd-tools).
+      Nothing was changed.
+
+- name: Read the cluster OAuth configuration
+  ansible.builtin.command:
+    argv: "{{ _ocp_cluster_admin_user_oc + ['get', 'oauth', 'cluster', '-o', 'json'] }}"
+  register: _ocp_cluster_admin_user_oauth
+  changed_when: false
+  check_mode: false
+
+- name: Work out the identity provider patch
+  ansible.builtin.set_fact:
+    _ocp_cluster_admin_user_idp_ops: >-
+      {{ ((_ocp_cluster_admin_user_oauth.stdout | from_json).spec | default({}, true)).identityProviders
+         | default(none)
+         | ocp_cluster_admin_user_idp_patch(
+             _ocp_cluster_admin_user_idp_entry, ocp_cluster_admin_user_idp_replace_existing | bool
+           ) }}
+
+- name: Read the cluster role binding
+  ansible.builtin.command:
+    argv: >-
+      {{ _ocp_cluster_admin_user_oc
+         + ['get', 'clusterrolebinding', ocp_cluster_admin_user_clusterrolebinding_name,
+            '--ignore-not-found', '-o', 'json'] }}
+  register: _ocp_cluster_admin_user_crb
+  changed_when: false
+  check_mode: false
+
+- name: Work out the role binding action
+  ansible.builtin.set_fact:
+    _ocp_cluster_admin_user_crb_action: >-
+      {{ 'create' if _ocp_cluster_admin_user_crb_obj | length == 0
+         else 'conflict' if (_ocp_cluster_admin_user_crb_obj.roleRef.name | default('')) != 'cluster-admin'
+         else 'ok' if ocp_cluster_admin_user_name in _ocp_cluster_admin_user_crb_users
+         else 'add' }}
+    _ocp_cluster_admin_user_crb_has_subjects: >-
+      {{ _ocp_cluster_admin_user_crb_obj.subjects | default([], true) | length > 0 }}
+  vars:
+    _ocp_cluster_admin_user_crb_obj: >-
+      {{ (_ocp_cluster_admin_user_crb.stdout | from_json)
+         if (_ocp_cluster_admin_user_crb.stdout | trim) | length > 0 else {} }}
+    _ocp_cluster_admin_user_crb_users: >-
+      {{ _ocp_cluster_admin_user_crb_obj.subjects | default([], true)
+         | selectattr('kind', 'equalto', 'User') | map(attribute='name') | list }}
+
+- name: Refuse a role binding that grants a different role
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_admin_user_crb_action != 'conflict'
+    fail_msg: >-
+      The cluster role binding {{ ocp_cluster_admin_user_clusterrolebinding_name }}
+      exists and grants a role other than cluster-admin. A binding's role cannot
+      be edited. Delete it or set ocp_cluster_admin_user_clusterrolebinding_name
+      to another name. Nothing was changed.
+
+- name: List what would change
+  ansible.builtin.set_fact:
+    _ocp_cluster_admin_user_pending: >-
+      {{ (['the htpasswd secret ' ~ ocp_cluster_admin_user_secret_name]
+          if not _ocp_cluster_admin_user_hash_ok else [])
+         + (['the OAuth identity provider ' ~ ocp_cluster_admin_user_idp_name]
+            if _ocp_cluster_admin_user_idp_ops | length > 0 else [])
+         + (['the cluster role binding ' ~ ocp_cluster_admin_user_clusterrolebinding_name]
+            if _ocp_cluster_admin_user_crb_action != 'ok' else []) }}

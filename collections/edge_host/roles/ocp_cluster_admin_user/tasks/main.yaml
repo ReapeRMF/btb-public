@@ -1,0 +1,20 @@
+# Entry point. The enable flag is checked here, so include_role, a play
+# role list, and the standalone playbook all behave the same way.
+- name: Report that the ocpadmin user role is switched off
+  ansible.builtin.debug:
+    msg: >-
+      ocp_cluster_admin_user_enabled is false, so no ocpadmin user is created
+      or changed. Set it to true to create the user.
+  when: not (ocp_cluster_admin_user_enabled | bool)
+  tags:
+    - ocp_cluster_admin_user
+
+- name: Create or confirm the ocpadmin cluster-admin user
+  ansible.builtin.include_tasks:
+    file: run.yaml
+    apply:
+      tags:
+        - ocp_cluster_admin_user
+  when: ocp_cluster_admin_user_enabled | bool
+  tags:
+    - ocp_cluster_admin_user

@@ -1,0 +1,8 @@
+- name: Require the iPXE boot script URL
+  ansible.builtin.assert:
+    that:
+      - isc_dhcpd_ipxe_boot_url is match('^https?://[^/\s]+/ipxe/boot\.ipxe$')
+    fail_msg: >-
+      isc_dhcpd_ipxe_boot_url must be an http(s) URL whose path is
+      /ipxe/boot.ipxe. The host comes from isc_dhcpd_pxe_next_server
+      unless the URL is set. Got {{ isc_dhcpd_ipxe_boot_url }}.

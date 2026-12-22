@@ -1,0 +1,15 @@
+# Media paths kickstart reads that this staging step does not create.
+# secret: assemble writes these after the vault prompt. The stager must
+# not copy them.
+# stage: builder stage tree or the manual RPM drop. CI does not have them.
+# A trailing slash is a directory prefix, including the directory itself.
+
+secret .edge-secret.verify
+secret secrets/pull-secret.json
+secret secrets/quay-ssl.key
+secret secrets/vault_semaphore.yml
+stage html/
+stage ocp-rpms/
+stage imageset/4.20.36/mirror_000001.tar
+# optional: site overlay roles, copied by ks.cfg only when the overlay supplied them
+stage ansible/roles/extra_roles/

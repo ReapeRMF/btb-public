@@ -1,0 +1,33 @@
+---
+- name: Check auth/
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_install_wait_install_dir }}/auth/{{ item }}"
+  loop:
+    - kubeconfig
+    - kubeadmin-password
+  register: _ocp_cluster_install_wait_auth
+
+- name: Stop when auth/ is incomplete
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_install_wait_auth.results | selectattr('stat.exists') | list | length == 2
+    fail_msg: >-
+      The install finished but auth/kubeconfig or auth/kubeadmin-password is
+      missing in {{ ocp_cluster_install_wait_install_dir }}. They are written
+      when the ISO is built; restore them from a backup.
+
+# Cluster-admin credentials: 0700 dir, 0600 files, root-owned on the
+# edge host. The owner is never changed (docs/ocp-install.md).
+- name: Keep auth/ at 0700
+  ansible.builtin.file:
+    path: "{{ ocp_cluster_install_wait_install_dir }}/auth"
+    state: directory
+    mode: "0700"
+
+- name: Keep auth/ files at 0600
+  ansible.builtin.file:
+    path: "{{ ocp_cluster_install_wait_install_dir }}/auth/{{ item }}"
+    mode: "0600"
+  loop:
+    - kubeconfig
+    - kubeadmin-password

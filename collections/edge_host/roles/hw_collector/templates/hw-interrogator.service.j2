@@ -1,0 +1,24 @@
+[Unit]
+Description=Hardware interrogator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ collector_user }}
+Group={{ collector_group }}
+Delegate=yes
+WorkingDirectory=/var/lib/hw-interrogator
+Environment=HOME=/var/lib/hw-interrogator
+Environment=BASTION_IP={{ collector_bastion_ip }}
+Environment=BUILDER_API_URL={{ collector_builder_api_url }}
+Environment=COLLECTOR_PORT={{ collector_port }}
+Environment=COLLECTOR_FOREGROUND=1
+Environment=PXE_HTTP_PORT=8080
+ExecStartPre=+/var/lib/hw-interrogator/publish-hw-interrogator-iso.sh
+ExecStart=/var/lib/hw-interrogator/run-hw-interrogator.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

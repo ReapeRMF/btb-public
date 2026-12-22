@@ -1,0 +1,17 @@
+# ISC DHCP. Build with build/services/seed_build-services.sh.
+# The image is not started during the build.
+# Pinned to the digest in manifest/image-digests.txt.
+# dhcpd stays root so it can bind port 67.
+FROM quay.io/centos/centos:stream9@sha256:99a7748660352b7d87e5689805ddafa6209d6019d0c5b642b5354656dff02be3
+
+# versions.yml leaves dhcp-server unpinned until a reposync records an NVR.
+# hadolint ignore=DL3041
+RUN dnf install -y dhcp-server \
+    && dnf clean all \
+    && test -x /usr/sbin/dhcpd
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh
+
+EXPOSE 67/udp
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

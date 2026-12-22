@@ -1,0 +1,13 @@
+$TTL {{ _ocp_infra_dns_zone_ttl }}
+@   IN  SOA {{ _ocp_infra_dns_nameserver }} root.0.0.127.in-addr.arpa. (
+            {{ _ocp_infra_dns_zone_serial }} ; Serial
+            3h    ; Refresh
+            1h     ; Retry
+            1w    ; Expire
+            1h )  ; Minimum TTL
+
+; Name Servers
+@   IN  NS  {{ _ocp_infra_dns_nameserver }}
+
+; PTR Records
+1    IN  PTR    localhost.

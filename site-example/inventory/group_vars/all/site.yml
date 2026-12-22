@@ -1,0 +1,46 @@
+# WARNING: fake example site. TEST-NET-1 192.0.2.0/24, VLAN 1.
+# Not a real site. Do not override openshift_releases here.
+# network.address is the first three octets. ipv4_ip, DNS, NTP, and
+# the gateway are the last octet, which is how the edge play builds
+# an address. ansible_host in hosts.yml is the full address.
+site_name: example
+project: example
+environment: example
+site: example
+network:
+  name: example
+  address: "192.0.2"
+  address_reverse: "2.0.192"
+  subnet_mask: "255.255.255.0"
+  domain_name: example.internal
+  dns1_ipv4_ip: "1"
+  dns2_ipv4_ip: "2"
+  ntp1_ipv4_ip: "1"
+  gateway_ipv4_ip: "1"
+  hosts:
+    seed:
+      hostname: seed.example.internal
+      ipv4_ip: "10"
+      nic_port: eth0
+      boot_drive_device: /dev/sda
+    automation_hub:
+      hostname: automation.example.internal
+      ipv4_ip: "11"
+      nic_port: eth0
+      boot_drive_device: /dev/sda
+    mirror_registry_pickup:
+      hostname: pickup.example.internal
+      ipv4_ip: "12"
+      nic_port: eth0
+      boot_drive_device: /dev/sda
+    central_mirror_registry:
+      hostname: central.example.internal
+      ipv4_ip: "13"
+      nic_port: eth0
+      boot_drive_device: /dev/sda
+    edge_mirror_registry:
+      hostname: edge.example.internal
+      ipv4_ip: "14"
+      nic_port: eth0
+      vlan_id: 1
+      boot_drive_device: /dev/sda

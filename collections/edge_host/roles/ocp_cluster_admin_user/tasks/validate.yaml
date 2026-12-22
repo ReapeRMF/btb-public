@@ -1,0 +1,51 @@
+- name: Check the role inputs
+  ansible.builtin.assert:
+    that:
+      - ocp_cluster_admin_user_kubeconfig | length > 0
+      - ocp_cluster_admin_user_name is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+      - ocp_cluster_admin_user_oc_path is match('^/')
+      - ocp_cluster_admin_user_htpasswd_path is match('^/')
+      - ocp_cluster_admin_user_bcrypt_cost | int >= 4
+      - ocp_cluster_admin_user_bcrypt_cost | int <= 17
+      - ocp_cluster_admin_user_wait_retries | int >= 1
+      - ocp_cluster_admin_user_login_retries | int >= 1
+    fail_msg: >-
+      Set ocp_cluster_admin_user_ocp_install_dir (the installer's output
+      directory) or ocp_cluster_admin_user_kubeconfig. The user name may use
+      letters, digits, dot, dash and underscore. oc and htpasswd are absolute
+      paths. The bcrypt cost is 4 to 17 and the retry counts are at least 1.
+
+- name: Look for the installer kubeconfig
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_admin_user_kubeconfig }}"
+  register: _ocp_cluster_admin_user_kubeconfig_stat
+
+- name: Look for the oc client
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_admin_user_oc_path }}"
+  register: _ocp_cluster_admin_user_oc_stat
+
+- name: Look for htpasswd
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_admin_user_htpasswd_path }}"
+  register: _ocp_cluster_admin_user_htpasswd_stat
+
+- name: Require the kubeconfig and both tools
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_admin_user_kubeconfig_stat.stat.exists
+      - _ocp_cluster_admin_user_kubeconfig_stat.stat.readable | default(false)
+      - _ocp_cluster_admin_user_oc_stat.stat.exists
+      - _ocp_cluster_admin_user_oc_stat.stat.executable | default(false)
+      - _ocp_cluster_admin_user_htpasswd_stat.stat.exists
+      - _ocp_cluster_admin_user_htpasswd_stat.stat.executable | default(false)
+    fail_msg: >-
+      Missing prerequisite. The installer kubeconfig must exist at
+      {{ ocp_cluster_admin_user_kubeconfig }} and be readable by the user running
+      the tasks (run this after the install has finished, when openshift-install
+      has written auth/kubeconfig). The installer runs on the edge host and keeps
+      its output root-only (directory 0700, files 0600), so run the play with
+      become: true or as root. The oc
+      client must be executable at {{ ocp_cluster_admin_user_oc_path }}.
+      htpasswd must be executable at {{ ocp_cluster_admin_user_htpasswd_path }};
+      it ships in the httpd-tools package. Nothing was changed.

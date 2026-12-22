@@ -1,0 +1,34 @@
+- name: Install Podman
+  ansible.builtin.package:
+    name: podman
+    state: installed
+
+- name: Pull container image
+  containers.podman.podman_image:
+    name: "{{ item.image }}"
+    authfile: "{{ ocp_infra_container_image_podman_authfile }}"
+  loop: "{{ ocp_infra_container_image_images }}"
+  when: item.pull is true
+
+- name: Create local storage location for container image
+  ansible.builtin.file:
+    path: "{{ item.storage_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ ocp_infra_container_image_images }}"
+  when: item.save is true
+
+- name: Save container image
+  containers.podman.podman_save:
+    image: "{{ item.image }}"
+    dest: "{{ item.storage_dir }}/{{ item.name }}.tar"
+  loop: "{{ ocp_infra_container_image_images }}"
+  when: item.save is true
+
+- name: Load container image
+  containers.podman.podman_load:
+    input: "{{ item.storage_dir }}/{{ item.name }}.tar"
+  loop: "{{ ocp_infra_container_image_images }}"
+  when: item.load is true

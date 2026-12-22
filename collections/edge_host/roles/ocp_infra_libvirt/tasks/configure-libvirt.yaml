@@ -1,0 +1,18 @@
+- name: Create Virtual Machines
+  community.libvirt.virt_install:
+   name: "{{ item.name }}"
+   autostart: "{{ item.autostart }}"
+   memory: "{{ item.memory }}"
+   vcpus: "{{ item.vcpus }}"
+   disks:
+    - size: "{{ item.disk_size }}"
+   networks:
+    - bridge: "{{ item.network_bridge }}"
+   osinfo:
+    name: "{{ item.osinfo.name }}"
+   pxe: "{{ item.pxe }}"
+   video:
+    model.type: virtio
+   graphics:
+    type: vnc
+  loop: "{{ ocp_infra_libvirt_vms }}"

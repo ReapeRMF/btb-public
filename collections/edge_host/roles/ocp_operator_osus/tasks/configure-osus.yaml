@@ -1,0 +1,126 @@
+- name: Get Ingress SSL Certificate
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_osus_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_osus_kubeconfig_filename }}"
+    api_version: v1
+    kind: Secret
+    namespace: openshift-ingress-operator
+    name: router-ca
+  register: ingress_ca_cert
+
+- name: Set Decoded Ingress SSL Certificate Fact
+  ansible.builtin.set_fact:
+    ingress_ca_cert_decoded: "{{ ingress_ca_cert.result.data['tls.crt'] | b64decode | trim }}"
+
+- name: Create Router-Bundle ConfigMap
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_osus_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_osus_kubeconfig_filename }}"
+    api_version: v1
+    kind: ConfigMap
+    namespace: openshift-config
+    name: router-bundle
+    definition:
+      data:
+# phase 1 does not reflow this existing block
+# yamllint disable rule:line-length rule:indentation rule:comments
+        ca-bundle.crt: |
+          {{ ingress_ca_cert_decoded | indent(4) | regex_replace('-----END CERTIFICATE-----', '', multiline=True) | trim }}
+          -----END CERTIFICATE-----
+
+# yamllint enable rule:line-length rule:indentation rule:comments
+- name: Add Router-Bundle ConfigMap to Cluster Proxy
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_osus_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_osus_kubeconfig_filename }}"
+    api_version: config.openshift.io/v1
+    kind: Proxy
+    name: cluster
+    definition:
+      spec:
+        trustedCA:
+          name: router-bundle
+
+- name: Read Registry SSL Certificate
+  ansible.builtin.slurp:
+    src: "{{ ocp_operator_osus_registry_ssl_cert_filename }}"
+  register: registry_ssl_cert
+
+- name: Set Decoded Registry SSL Certificate Fact
+  ansible.builtin.set_fact:
+    registry_ssl_cert_decoded: "{{ registry_ssl_cert.content | b64decode }}"
+
+- name: Set Registry Certificate Data
+  ansible.builtin.set_fact:
+    registry_ca_data:
+      - key: ca-bundle.crt
+        value: "{{ ingress_ca_cert_decoded | regex_replace('-----END CERTIFICATE-----', '', multiline=True) | trim  }}\n-----END CERTIFICATE-----"  # yamllint disable-line rule:line-length
+      - key: "{{ ocp_operator_osus_edge_mirror_registry_fqdn }}"
+        value: "{{ registry_ssl_cert_decoded | regex_replace('-----END CERTIFICATE-----', '', multiline=True) | trim  }}\n-----END CERTIFICATE-----"  # yamllint disable-line rule:line-length
+      - key: updateservice-registry
+        value: "{{ registry_ssl_cert_decoded | regex_replace('-----END CERTIFICATE-----', '', multiline=True) | trim  }}\n-----END CERTIFICATE-----"  # yamllint disable-line rule:line-length
+
+- name: Create Registry Trust Store ConfigMap
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_osus_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_osus_kubeconfig_filename }}"
+    api_version: v1
+    kind: ConfigMap
+    namespace: openshift-config
+    name: edge-registry-ca
+    definition:
+      data:
+        "{{ registry_ca_data | items2dict | regex_replace('_$', '') | trim }}"
+
+- name: Update Cluster Image Configuration with Registry Trust Store ConfigMap
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_osus_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_osus_kubeconfig_filename }}"
+    api_version: config.openshift.io/v1
+    kind: Image
+    name: cluster
+    definition:
+      spec:
+        additionalTrustedCA:
+          name: edge-registry-ca
+
+- name: Create Update Service for OSUS
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_osus_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_osus_kubeconfig_filename }}"
+    api_version: updateservice.operator.openshift.io/v1
+    kind: UpdateService
+    name: "{{ ocp_operator_osus_update_service_name }}"
+    namespace: "{{ ocp_operator_osus_namespace }}"
+    wait: true
+    definition:
+      spec:
+        graphDataImage: "{{ ocp_operator_osus_graph_data_image_url }}"
+        releases: "{{ ocp_operator_osus_releases_url }}"
+        replicas: 2
+  register: update_service
+
+- name: Pause to allow update service to initialize
+  ansible.builtin.pause:
+    minutes: 2
+
+- name: Get Policy Engine Route
+  kubernetes.core.k8s_info:
+    validate_certs: "{{ ocp_operator_osus_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_osus_kubeconfig_filename }}"
+    api_version: updateservice.operator.openshift.io/v1
+    kind: UpdateService
+    name: "{{ ocp_operator_osus_update_service_name }}"
+    namespace: "{{ ocp_operator_osus_namespace }}"
+  register: update_service_operand
+
+- name: Patch CVO with Graph URI
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_osus_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_osus_kubeconfig_filename }}"
+    api_version: v1
+    kind: ClusterVersion
+    name: version
+    definition:
+      spec:
+        upstream: "{{ update_service_operand.resources[0].status.policyEngineURI }}/api/upgrades_info/v1/graph"

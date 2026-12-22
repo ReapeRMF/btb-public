@@ -1,0 +1,15 @@
+---
+# pull_secret_file is the file ./btb selected for this run, including a
+# refreshed registry login. The role reads that path, not a private default.
+- name: Use the file selected for this run
+  ansible.builtin.set_fact:
+    _pull_secret_manual_path: "{{ pull_secret_file }}"
+  no_log: true
+
+- name: Resolve the auth file and vault the drive copy
+  ansible.builtin.include_role:
+    name: pull_secret
+  vars:
+    _pull_secret_vault_dest: "{{ btb_auth_vault }}"
+    _pull_secret_vault_id_client: "{{ btb_vault_client }}"
+    _pull_secret_work_dir: "{{ cache_dir }}/auth-work"

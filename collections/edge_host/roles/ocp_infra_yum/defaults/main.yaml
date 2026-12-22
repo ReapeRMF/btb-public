@@ -1,0 +1,42 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_yum_deprecated_names:
+  - yum_config_client
+  - yum_fetch_gpg
+  - yum_gpg_key_url
+  - yum_repository_baseurl
+  - yum_repository_description
+  - yum_repository_enabled
+  - yum_repository_gpgcheck
+  - yum_repository_gpgkey
+  - yum_repository_name
+  - yum_sync_log_file
+  - yum_sync_package
+  - yum_sync_package_name
+  - yum_sync_repo
+  - yum_sync_repo_id
+  - yum_sync_staging_dir
+
+ocp_infra_yum_sync_repo_id: "{{ yum_sync_repo_id | default('rhel-9-for-x86_64-baseos-rpms') }}"
+ocp_infra_yum_sync_staging_dir: "{{ yum_sync_staging_dir | default('/var/www/html/repos') }}"
+ocp_infra_yum_sync_log_file: "{{ yum_sync_log_file | default('/tmp/yum-reposync-log') }}"
+ocp_infra_yum_sync_repo: "{{ yum_sync_repo | default(false) }}"
+ocp_infra_yum_sync_package: "{{ yum_sync_package | default(false) }}"
+
+ocp_infra_yum_repository_name: "{{ yum_repository_name | default('example-repo') }}"
+ocp_infra_yum_repository_description: "{{ yum_repository_description | default('Example Repository Configuration') }}"
+ocp_infra_yum_repository_baseurl: "{{ yum_repository_baseurl | default('http://yourserver.com/path/to/repo') }}"
+ocp_infra_yum_repository_enabled: "{{ yum_repository_enabled | default(false) }}"
+ocp_infra_yum_repository_gpgcheck: "{{ yum_repository_gpgcheck | default(true) }}"
+ocp_infra_yum_repository_gpgkey: >-
+  {{ yum_repository_gpgkey | default('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release') }}
+ocp_infra_yum_config_client: "{{ yum_config_client | default(true) }}"
+
+ocp_infra_yum_fetch_gpg: "{{ yum_fetch_gpg | default(false) }}"
+
+# Inputs with no default. The plays set them, or the caller passes them.
+ocp_infra_yum_gpg_key_url: "{{ yum_gpg_key_url }}"
+ocp_infra_yum_sync_package_name: "{{ yum_sync_package_name }}"

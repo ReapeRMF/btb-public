@@ -1,0 +1,164 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_dns_deprecated_names:
+  - _bind_image
+  - _dns_allow_query
+  - _dns_cname_records
+  - _dns_domain
+  - _dns_forward_records
+  - _dns_forwarders
+  - _dns_local_audit_file_name
+  - _dns_local_audit_file_size
+  - _dns_local_audit_file_versions
+  - _dns_local_security_file_name
+  - _dns_local_security_file_size
+  - _dns_local_security_file_versions
+  - _dns_loopback_zone
+  - _dns_mgmt_a_records
+  - _dns_mgmt_default_octets
+  - _dns_mgmt_forward_zone
+  - _dns_mgmt_network
+  - _dns_mgmt_prefix_octets
+  - _dns_mgmt_ptr_records
+  - _dns_mgmt_query
+  - _dns_mgmt_reverse_zone
+  - _dns_mgmt_vlan
+  - _dns_mgmt_zones
+  - _dns_nameserver
+  - _dns_nm_dropin
+  - _dns_nm_mode_conf
+  - _dns_podman_cmd
+  - _dns_ptr_records
+  - _dns_reverse_zone
+  - _dns_runtime_home
+  - _dns_runtime_uid
+  - _dns_runtime_user
+  - _dns_server_ip
+  - _dns_stig_nm_file
+  - _dns_tsig_algorithm
+  - _dns_tsig_key_filename
+  - _dns_tsig_key_name
+  - _dns_zone_serial
+  - _dns_zone_ttl
+  - _dns_zones
+
+_ocp_infra_dns_bind_image: "{{ _bind_image | default('localhost/bind:latest') }}"
+
+# Empty keeps the root unit. The edge play sets named. configure.sh
+# enables linger for that account and loads the image there before this role runs.
+_ocp_infra_dns_runtime_user: "{{ _dns_runtime_user | default('') }}"
+_ocp_infra_dns_runtime_uid: "{{ _dns_runtime_uid | default('25') }}"
+_ocp_infra_dns_runtime_home: "{{ _dns_runtime_home | default('/var/lib/edge-named') }}"
+_ocp_infra_dns_podman_cmd: "{{ _dns_podman_cmd | default(_ocp_infra_dns_podman_cmd_default) }}"
+_ocp_infra_dns_podman_cmd_default:
+  - podman
+
+# CM-6 V-257949. The BIND image carries the file. The role copies it
+# onto the host. The rhel9 checker no longer writes it.
+_ocp_infra_dns_stig_nm_file: "{{ _dns_stig_nm_file | default('/usr/share/extra_roles/dns/10-stig.conf') }}"
+_ocp_infra_dns_nm_dropin: "{{ _dns_nm_dropin | default('/etc/NetworkManager/conf.d/10-stig.conf') }}"
+_ocp_infra_dns_nm_mode_conf: "{{ _dns_nm_mode_conf | default('[main]\ndns=none\n') }}"
+
+_ocp_infra_dns_tsig_algorithm: "{{ _dns_tsig_algorithm | default('hmac-sha512') }}"
+_ocp_infra_dns_tsig_key_name: "{{ _dns_tsig_key_name | default('dns-tsig') }}"
+_ocp_infra_dns_tsig_key_filename: "{{ _dns_tsig_key_filename | default('dns-tsig.key') }}"
+# group_vars/ocp.yml sets dnsServers and genesisIp. The first DNS server
+# wins. genesisIp is the fallback. The literals apply when neither is set.
+_ocp_infra_dns_server_ip: >-
+  {{ _dns_server_ip | default((dnsServers | default([genesisIp | default('192.0.2.10', true)], true) | first)) }}
+
+_ocp_infra_dns_local_audit_file_name: "{{ _dns_local_audit_file_name | default('/var/log/named/audit.log') }}"
+_ocp_infra_dns_local_audit_file_versions: "{{ _dns_local_audit_file_versions | default('5') }}"
+_ocp_infra_dns_local_audit_file_size: "{{ _dns_local_audit_file_size | default('50m') }}"
+
+_ocp_infra_dns_local_security_file_name: >-
+  {{ _dns_local_security_file_name | default('/var/log/named/security.log') }}
+_ocp_infra_dns_local_security_file_versions: "{{ _dns_local_security_file_versions | default('5') }}"
+_ocp_infra_dns_local_security_file_size: "{{ _dns_local_security_file_size | default('30m') }}"
+
+_ocp_infra_dns_allow_query: "{{ _dns_allow_query | default(_ocp_infra_dns_allow_query_default) }}"
+_ocp_infra_dns_allow_query_default:
+  - localhost
+  - "{{ machineNetworkCidr | default('192.0.2.0/24', true) }}"
+
+_ocp_infra_dns_forwarders: "{{ _dns_forwarders | default(_ocp_infra_dns_forwarders_default) }}"
+_ocp_infra_dns_forwarders_default:
+  - 8.8.8.8
+
+_ocp_infra_dns_zones: "{{ _dns_zones | default([]) }}"
+_ocp_infra_dns_domain: "{{ _dns_domain | default(baseDomain | default('', true)) }}"
+_ocp_infra_dns_nameserver: >-
+  {{ _dns_nameserver | default('ns1.' ~ (_ocp_infra_dns_domain | default('example.internal', true)) ~ '.') }}
+_ocp_infra_dns_reverse_zone: "{{ _dns_reverse_zone | default('') }}"
+
+# Management DNS. The prefix and VLAN come from group_vars. Each host
+# in the mgmt group supplies ipv4LastOctet. _ocp_infra_dns_mgmt_default_octets is
+# the fallback variable when that group is not in the inventory. The
+# address keeps every octet of the network address except the last,
+# which is the host variable. This zone has no gateway and no DHCP pool.
+_ocp_infra_dns_mgmt_vlan: "{{ _dns_mgmt_vlan | default(mgmtVlan | default('280', true)) }}"
+_ocp_infra_dns_mgmt_network: "{{ _dns_mgmt_network | default(mgmtNetworkCidr | default('198.51.100.0/24', true)) }}"
+_ocp_infra_dns_mgmt_default_octets: >-
+  {{ _dns_mgmt_default_octets | default(_ocp_infra_dns_mgmt_default_octets_default) }}
+_ocp_infra_dns_mgmt_default_octets_default:
+  dc01: "6"
+  dc02: "7"
+_ocp_infra_dns_mgmt_a_records: "{{ _dns_mgmt_a_records | default([]) }}"
+_ocp_infra_dns_mgmt_ptr_records: "{{ _dns_mgmt_ptr_records | default([]) }}"
+_ocp_infra_dns_mgmt_forward_zone: >-
+  {{ _dns_mgmt_forward_zone | default('mgmt.' ~ (baseDomain | default('example.internal', true))) }}
+_ocp_infra_dns_mgmt_prefix_octets: >-
+  {{ _dns_mgmt_prefix_octets | default(((_ocp_infra_dns_mgmt_network | split('/'))[1] | int) // 8) }}
+_ocp_infra_dns_mgmt_reverse_zone: >-
+  {{ _dns_mgmt_reverse_zone
+     | default(((((_ocp_infra_dns_mgmt_network | split('/'))[0]
+        | split('.'))[:_ocp_infra_dns_mgmt_prefix_octets | int]
+        | reverse | join('.'))) ~ '.in-addr.arpa') }}
+_ocp_infra_dns_mgmt_query: "{{ _dns_mgmt_query | default(_ocp_infra_dns_mgmt_query_default) }}"
+_ocp_infra_dns_mgmt_query_default:
+  - "{{ _ocp_infra_dns_mgmt_network }}"
+_ocp_infra_dns_mgmt_zones: "{{ _dns_mgmt_zones | default(_ocp_infra_dns_mgmt_zones_default) }}"
+_ocp_infra_dns_mgmt_zones_default:
+  - name: "{{ _ocp_infra_dns_mgmt_forward_zone }}"
+    type: master
+    file: "db.{{ _ocp_infra_dns_mgmt_forward_zone }}"
+    ttl: "{{ _ocp_infra_dns_zone_ttl }}"
+    comment: "Mgmt {{ _ocp_infra_dns_mgmt_network }} VLAN {{ _ocp_infra_dns_mgmt_vlan }}"
+    soa:
+      primary_nameserver: "{{ _ocp_infra_dns_nameserver }}"
+      email: "root.{{ _ocp_infra_dns_mgmt_forward_zone }}."
+      serial: "{{ _ocp_infra_dns_zone_serial }}"
+      refresh: 3h
+      retry: 1h
+      expire: 1w
+      minimum: 1h
+    nameservers:
+      - "{{ _ocp_infra_dns_nameserver }}"
+    records:
+      a: "{{ _ocp_infra_dns_mgmt_a_records }}"
+  - name: "{{ _ocp_infra_dns_mgmt_reverse_zone }}"
+    type: master
+    file: "db.{{ _ocp_infra_dns_mgmt_reverse_zone }}"
+    ttl: "{{ _ocp_infra_dns_zone_ttl }}"
+    comment: "Mgmt {{ _ocp_infra_dns_mgmt_network }} VLAN {{ _ocp_infra_dns_mgmt_vlan }}"
+    soa:
+      primary_nameserver: "{{ _ocp_infra_dns_nameserver }}"
+      email: "root.{{ _ocp_infra_dns_mgmt_reverse_zone }}."
+      serial: "{{ _ocp_infra_dns_zone_serial }}"
+      refresh: 3h
+      retry: 1h
+      expire: 1w
+      minimum: 1h
+    nameservers:
+      - "{{ _ocp_infra_dns_nameserver }}"
+    records:
+      ptr: "{{ _ocp_infra_dns_mgmt_ptr_records }}"
+_ocp_infra_dns_forward_records: "{{ _dns_forward_records | default([]) }}"
+_ocp_infra_dns_cname_records: "{{ _dns_cname_records | default([]) }}"
+_ocp_infra_dns_ptr_records: "{{ _dns_ptr_records | default([]) }}"
+_ocp_infra_dns_loopback_zone: "{{ _dns_loopback_zone | default(false) }}"
+_ocp_infra_dns_zone_ttl: "{{ _dns_zone_ttl | default('3d') }}"
+_ocp_infra_dns_zone_serial: "{{ _dns_zone_serial | default(lookup('pipe', 'date +%Y%m%d%H')) }}"

@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  author: ReapeRMF
+  description: >-
+    Create an htpasswd-backed cluster-admin user on an installed OpenShift
+    cluster, using the installer's admin kubeconfig and the shared edge password.
+  license: MIT-0
+  min_ansible_version: "2.14"
+# Hard requirements on the host that runs the tasks. They are checked up front
+# in tasks/validate.yaml, not installed here: the oc client, htpasswd (httpd-tools),
+# the vault-id client, and the installer's auth/kubeconfig. No collection is needed.
+dependencies: []

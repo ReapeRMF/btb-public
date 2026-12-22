@@ -1,0 +1,6 @@
+---
+- name: Run the link test
+  ansible.builtin.command: python3 {{ btb_root }}/scripts/test_links.py
+  args:
+    chdir: "{{ btb_root }}"
+  changed_when: false

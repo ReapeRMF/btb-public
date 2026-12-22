@@ -1,0 +1,203 @@
+- name: Require podman on the host
+  ansible.builtin.stat:
+    path: /usr/bin/podman
+  register: _bind_podman_bin
+
+- name: Stop when podman is missing
+  ansible.builtin.assert:
+    that:
+      - _bind_podman_bin.stat.exists
+    fail_msg: >-
+      podman is not installed. The BIND container is started with podman.
+
+- name: Use the linger account for BIND podman
+  when: _ocp_infra_dns_runtime_user | default('') | length > 0 and _dns_podman_cmd is not defined
+  ansible.builtin.set_fact:
+    _ocp_infra_dns_podman_cmd:
+      - /usr/sbin/runuser
+      - -u
+      - "{{ _ocp_infra_dns_runtime_user }}"
+      - --
+      - /usr/bin/env
+      - "HOME={{ _ocp_infra_dns_runtime_home }}"
+      - "XDG_RUNTIME_DIR=/run/user/{{ _ocp_infra_dns_runtime_uid }}"
+      - /usr/bin/podman
+      - --cgroup-manager=cgroupfs
+      - --events-backend=none
+    _dns_podman_run_cmd:
+      - /usr/sbin/runuser
+      - -u
+      - "{{ _ocp_infra_dns_runtime_user }}"
+      - --
+      - /usr/bin/env
+      - "HOME={{ _ocp_infra_dns_runtime_home }}"
+      - "XDG_RUNTIME_DIR=/run/user/{{ _ocp_infra_dns_runtime_uid }}"
+      - "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{{ _ocp_infra_dns_runtime_uid }}/bus"
+      - /usr/bin/systemd-run
+      - --user
+      - --wait
+      - --pipe
+      - --collect
+      - --quiet
+      - -p
+      - TimeoutStartSec=0
+      - -p
+      - Delegate=yes
+      - -p
+      - KillMode=process
+      - -E
+      - "HOME={{ _ocp_infra_dns_runtime_home }}"
+      - -E
+      - "XDG_RUNTIME_DIR=/run/user/{{ _ocp_infra_dns_runtime_uid }}"
+      - -E
+      - "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{{ _ocp_infra_dns_runtime_uid }}/bus"
+      - --
+      - /usr/bin/podman
+
+- name: Verify the BIND image is loaded
+  ansible.builtin.command:
+    argv: "{{ _ocp_infra_dns_podman_cmd + ['image', 'exists', _ocp_infra_dns_bind_image] }}"
+  register: _bind_image_check
+  changed_when: false
+  failed_when: false
+
+- name: Require the BIND image before enabling its service
+  ansible.builtin.assert:
+    that:
+      - _bind_image_check.rc == 0
+    fail_msg: >-
+      {{ _ocp_infra_dns_bind_image }} is not loaded. Build the Builder writes this image
+      onto the install drive. Load that archive before this role runs.
+
+- name: Read the NetworkManager DNS mode from the BIND image
+  ansible.builtin.command:
+    argv: "{{ (_dns_podman_run_cmd | default(_ocp_infra_dns_podman_cmd)) + ['run', '--rm', '--pull=never', '--network', 'none', _ocp_infra_dns_bind_image, 'cat', _ocp_infra_dns_stig_nm_file] }}"  # yamllint disable-line rule:line-length
+  register: _dns_nm_stig
+  changed_when: false
+
+- name: Require the BIND image to carry the NetworkManager DNS mode
+  ansible.builtin.assert:
+    that:
+      - _dns_nm_stig.stdout | trim == _ocp_infra_dns_nm_mode_conf | trim
+    fail_msg: >-
+      {{ _ocp_infra_dns_bind_image }}:{{ _ocp_infra_dns_stig_nm_file }} must be the CM-6 V-257949
+      drop-in (dns=none). The image loaded from the install drive is stale.
+
+- name: CM-6 V-257949 Set DNS option for NetworkManager
+  ansible.builtin.copy:
+    content: "{{ _ocp_infra_dns_nm_mode_conf }}"
+    dest: "{{ _ocp_infra_dns_nm_dropin }}"
+    owner: root
+    group: root
+    mode: "0744"
+  notify: reload NetworkManager
+
+- name: Read the BIND image user and volumes
+  ansible.builtin.command:
+    argv: "{{ _ocp_infra_dns_podman_cmd + ['image', 'inspect', _ocp_infra_dns_bind_image, '--format', '{{json .Config.User}} {{json .Config.Volumes}}'] }}"  # yamllint disable-line rule:line-length
+  register: _bind_image_meta
+  changed_when: false
+
+- name: Require the BIND image to declare no user and no volume
+  ansible.builtin.assert:
+    that:
+      - _bind_image_meta.stdout == '"" null'
+    fail_msg: >-
+      {{ _ocp_infra_dns_bind_image }} must not declare a USER or a VOLUME.
+      The role owns the host directories.
+
+- name: Create the named group
+  ansible.builtin.group:
+    name: named
+    gid: 25
+    system: true
+
+- name: Create the named user
+  ansible.builtin.user:
+    name: named
+    uid: 25
+    group: named
+    system: true
+    shell: /sbin/nologin
+    create_home: "{{ (_ocp_infra_dns_runtime_user | default('') | length > 0) | bool }}"
+    home: "{{ _ocp_infra_dns_runtime_home if (_ocp_infra_dns_runtime_user | default('') | length > 0) else omit }}"
+
+- name: Create BIND directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /var/named/chroot/etc, owner: root, group: named, mode: "0750"}
+    - {path: /var/named/chroot/var/named, owner: root, group: named, mode: "0755"}
+    - {path: /var/named/chroot/var/log/named, owner: named, group: named, mode: "0770"}
+    - {path: /var/named/chroot/var/run/named, owner: named, group: named, mode: "0770"}
+
+- name: Check BIND directory permissions
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - {path: /var/named/chroot/etc, mode: "0750", owner: root}
+    - {path: /var/named/chroot/var/named, mode: "0755", owner: root}
+    - {path: /var/named/chroot/var/log/named, mode: "0770", owner: named}
+    - {path: /var/named/chroot/var/run/named, mode: "0770", owner: named}
+  loop_control:
+    label: "{{ item.path }}"
+  register: _bind_dir_stat
+
+- name: Require the recorded BIND directory mode and owner
+  ansible.builtin.assert:
+    that:
+      - item.stat.mode == item.item.mode
+      - item.stat.pw_name == item.item.owner
+    fail_msg: >-
+      {{ item.item.path }} is mode {{ item.stat.mode | default('missing') }},
+      expected {{ item.item.mode }} owned by {{ item.item.owner }}.
+  loop: "{{ _bind_dir_stat.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: Deploy the BIND container service
+  ansible.builtin.template:
+    src: named-chroot.service.j2
+    dest: /etc/systemd/system/named-chroot.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart named
+
+- name: Read the BIND unit
+  ansible.builtin.slurp:
+    src: /etc/systemd/system/named-chroot.service
+  register: _bind_unit_text
+
+- name: Require label=disable on the BIND volumes
+  ansible.builtin.assert:
+    that:
+      - "'--security-opt label=disable' in _bind_unit_body"
+      - "'--volume /var/named/chroot/etc:/etc/named:ro' in _bind_unit_body"
+      - "'--volume /var/named/chroot/var/named:/var/named' in _bind_unit_body"
+      - "'--volume /var/named/chroot/var/log/named:/var/log/named' in _bind_unit_body"
+      - "':Z' not in _bind_unit_body"
+      - _ocp_infra_dns_runtime_user | default('') | length == 0 or ('User=' ~ _ocp_infra_dns_runtime_user) in _bind_unit_body  # yamllint disable-line rule:line-length
+      - _ocp_infra_dns_runtime_user | default('') | length == 0 or 'Delegate=yes' in _bind_unit_body
+      - _ocp_infra_dns_runtime_user | default('') | length == 0 or '--userns=keep-id' in _bind_unit_body
+      - _ocp_infra_dns_runtime_user | default('') | length == 0 or 'named -g -c /etc/named/named.conf' in _bind_unit_body  # yamllint disable-line rule:line-length
+    fail_msg: BIND must mount its host directories with label=disable.
+  vars:
+    _bind_unit_body: "{{ _bind_unit_text.content | b64decode }}"
+
+- name: Allow DNS through the firewall
+  ansible.posix.firewalld:
+    zone: public
+    permanent: true
+    service: dns
+    state: enabled
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: reloaded

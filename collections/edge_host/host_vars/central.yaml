@@ -1,0 +1,1 @@
+central_vars_file: "{{ config_root_path }}/infra/central_vars.yaml"

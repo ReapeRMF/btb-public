@@ -1,0 +1,11 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Configure pull secret for Red Hat
+  import_tasks: pull-secret.yaml
+
+# Uncomment for development only
+# This will remove certain hardening settings
+  no_log: true
+- name: Configure session timeouts
+  import_tasks: sessions.yaml

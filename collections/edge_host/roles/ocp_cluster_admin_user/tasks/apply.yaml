@@ -1,0 +1,90 @@
+# Writes only what state.yaml found different. Order: the secret first, so
+# the identity provider never points at a missing secret, then the provider,
+# then the role binding. Each write task runs only when its piece differs, so
+# a second run skips all of them and reports no change.
+- name: Report what check mode would change
+  ansible.builtin.debug:
+    msg: "Would change: {{ _ocp_cluster_admin_user_pending | join('; ') }}."
+  when:
+    - ansible_check_mode
+    - _ocp_cluster_admin_user_pending | length > 0
+
+- name: Create the htpasswd secret
+  ansible.builtin.command:
+    argv: "{{ _ocp_cluster_admin_user_oc + ['create', '-f', '-'] }}"
+    stdin: "{{ _ocp_cluster_admin_user_secret_manifest | to_json }}"
+  register: _ocp_cluster_admin_user_secret_created
+  when:
+    - not ansible_check_mode
+    - not _ocp_cluster_admin_user_hash_ok
+    - not _ocp_cluster_admin_user_have_htpasswd
+  changed_when: true
+  no_log: true
+
+- name: Replace the htpasswd secret
+  ansible.builtin.command:
+    argv: "{{ _ocp_cluster_admin_user_oc + ['replace', '-f', '-'] }}"
+    stdin: "{{ _ocp_cluster_admin_user_secret_replace_manifest | to_json }}"
+  register: _ocp_cluster_admin_user_secret_replaced
+  when:
+    - not ansible_check_mode
+    - not _ocp_cluster_admin_user_hash_ok
+    - _ocp_cluster_admin_user_have_htpasswd
+  changed_when: true
+  no_log: true
+
+# Only the entry named ocp_cluster_admin_user_idp_name is added or replaced.
+# Every other provider stays. The patch is a JSON patch, not a whole-list write.
+- name: Add the htpasswd identity provider to the cluster OAuth
+  ansible.builtin.command:
+    argv: >-
+      {{ _ocp_cluster_admin_user_oc
+         + ['patch', 'oauth', 'cluster', '--type=json', '-p', _ocp_cluster_admin_user_idp_ops | to_json] }}
+  register: _ocp_cluster_admin_user_oauth_patched
+  when:
+    - not ansible_check_mode
+    - _ocp_cluster_admin_user_idp_ops | length > 0
+  changed_when: true
+
+- name: Create the cluster role binding
+  ansible.builtin.command:
+    argv: "{{ _ocp_cluster_admin_user_oc + ['create', '-f', '-'] }}"
+    stdin: "{{ _ocp_cluster_admin_user_crb_manifest | to_json }}"
+  register: _ocp_cluster_admin_user_crb_created
+  when:
+    - not ansible_check_mode
+    - _ocp_cluster_admin_user_crb_action == 'create'
+  changed_when: true
+
+- name: Add the user to the existing cluster role binding
+  ansible.builtin.command:
+    argv: >-
+      {{ _ocp_cluster_admin_user_oc
+         + ['patch', 'clusterrolebinding', ocp_cluster_admin_user_clusterrolebinding_name,
+            '--type=json', '-p', _ocp_cluster_admin_user_crb_ops | to_json] }}
+  register: _ocp_cluster_admin_user_crb_added
+  when:
+    - not ansible_check_mode
+    - _ocp_cluster_admin_user_crb_action == 'add'
+  changed_when: true
+
+- name: Note whether the secret or the OAuth provider changed
+  ansible.builtin.set_fact:
+    _ocp_cluster_admin_user_auth_changed: >-
+      {{ (_ocp_cluster_admin_user_secret_created.changed | default(false))
+         or (_ocp_cluster_admin_user_secret_replaced.changed | default(false))
+         or (_ocp_cluster_admin_user_oauth_patched.changed | default(false)) }}
+  no_log: true
+
+- name: Record whether anything changed
+  ansible.builtin.set_fact:
+    ocp_cluster_admin_user_changed: >-
+      {{ _ocp_cluster_admin_user_auth_changed
+         or (_ocp_cluster_admin_user_crb_created.changed | default(false))
+         or (_ocp_cluster_admin_user_crb_added.changed | default(false)) }}
+
+- name: Wait for the oauth-openshift rollout after a change
+  ansible.builtin.include_tasks: wait-auth-operator.yaml
+  vars:
+    _ocp_cluster_admin_user_wait_settled: true
+  when: _ocp_cluster_admin_user_auth_changed | bool

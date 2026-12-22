@@ -1,0 +1,287 @@
+---
+# Marked for removal once the edge install works. Do not delete it before then.
+# The kickstart does not call this play. It applies container-network and
+# leaves firewall_driver=firewalld, so the next published port exits 125.
+# The UI writes an Ansible inventory. The group is ocp. Its variables are
+# group_vars/ocp.yml beside that inventory. Each host's variables are
+# host_vars/<host>.yml. Ansible loads both when this playbook is given
+# that inventory.
+#
+# Do not add a group_vars file next to this playbook. Ansible ranks that
+# file above the inventory copy, and the UI file would lose. The roles
+# read these unprefixed keys and keep the kickstart values only as
+# fallbacks: genesisHostname, genesisIp, genesisNic, baseDomain,
+# machineNetworkCidr, dnsServers, networkGateway, mgmtNetworkCidr,
+# mgmtVlan.
+#
+# DC01 and DC02 are hosts in the mgmt group, not the ocp group. Their
+# last octet is ipv4LastOctet in host_vars/dc01.yml and host_vars/dc02.yml.
+# Do not add host_vars for them next to this playbook. A file there
+# would outrank the inventory copy. Do not put those hosts in the ocp
+# group. This play would then demand a NIC and an IPA report from them.
+#
+#   ansible-playbook -i /var/lib/ocp-metal-ui/inventory.yml \
+#     hw_process_discovered.yml \
+#     -e isc_dhcpd_network_gateway=192.0.2.1 \
+#     -e isc_dhcpd_start_ip=192.0.2.100 \
+#     -e isc_dhcpd_end_ip=192.0.2.200
+#
+# The NIC and its MAC come from the IPA inventory in the host vars.
+# The operator selects the NIC in node_preferences.
+# The UI writes ipv4_ip when it can compose the machine-network address.
+# A host var named ipv4_ip is a full address and overrides
+# ipv4LastOctet and ipa_inventory.current_ip. ipv4LastOctet replaces
+# the last octet of the machine network address. The prefix stays
+# machineNetworkCidr. The UI writes the octet only when the operator
+# sets it. An empty value does not invent an address.
+#
+# DHCP offers iPXE by firmware: the HTTP script for an iPXE
+# user-class, ipxe.efi for architecture 00:07 and 00:09, and
+# ipxe.pxe otherwise. DHCP and TFTP run only when
+# hw_collector_enabled is true.
+#
+# The UI workspace directory is /var/lib, so the inventory path above is
+# /var/lib/ocp-metal-ui/inventory.yml. Pass that directory's inventory.yml
+# when the files were written elsewhere.
+# networkGateway in group_vars/ocp.yml is the gateway. -e
+# isc_dhcpd_network_gateway still wins. The DHCP pool is not in the
+# file. Pass isc_dhcpd_start_ip and isc_dhcpd_end_ip. There is no pool
+# and no gateway for 198.51.100.0/24.
+- name: Require the ocp group from the UI inventory
+  hosts: localhost
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Require ocp_metal_ui_enabled before reading the UI inventory
+      ansible.builtin.assert:
+        that:
+          - ocp_metal_ui_enabled | string | lower in ['true', 'yes']
+        fail_msg: >-
+          hw_process_discovered.yml reads the metal UI inventory at
+          /var/lib/ocp-metal-ui/inventory.yml. ocp_metal_ui_enabled
+          must be true. hw_collector_enabled does not supply that
+          inventory. BIND still runs when it is false. DHCP and TFTP
+          do not.
+
+    - name: Stop until the inventory has hosts in the ocp group
+      ansible.builtin.assert:
+        that:
+          - groups['ocp'] | length > 0
+        fail_msg: >-
+          The inventory has no hosts in the ocp group. Generate the Ansible
+          files from the UI and pass that inventory, for example
+          -i /var/lib/ocp-metal-ui/inventory.yml.
+          Group variables are group_vars/ocp.yml next to that file.
+      tags:
+        - prepare
+        - apply
+
+- name: Apply BIND, DHCP, and TFTP for the ocp group
+  hosts: ocp
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Require the ocp group variables
+      ansible.builtin.assert:
+        that:
+          - baseDomain is defined
+          - machineNetworkCidr is defined
+          - dnsServers is defined
+        fail_msg: >-
+          Ansible did not load group_vars/ocp.yml. That file must sit next
+          to the inventory and define baseDomain, machineNetworkCidr, and
+          dnsServers for the ocp group.
+      run_once: true
+      tags:
+        - prepare
+        - apply
+
+    - name: Find host var files beside the inventory
+      ansible.builtin.find:
+        paths: "{{ inventory_dir }}/host_vars"
+        patterns: "*.yml"
+      register: _host_var_files
+      failed_when: false
+      run_once: true
+      tags:
+        - prepare
+        - apply
+
+    - name: Show host vars the inventory no longer includes
+      ansible.builtin.debug:
+        msg: "{{ _dropped_host_vars }}"
+      vars:
+        _dropped_host_vars: >-
+          {{
+            _host_var_files.files | default([])
+            | map(attribute='path')
+            | map('basename')
+            | map('splitext')
+            | map('first')
+            | difference(groups['all'])
+            | list
+          }}
+      when: _dropped_host_vars | length > 0
+      run_once: true
+      tags:
+        - prepare
+        - apply
+
+    - name: Record the hosts in the ocp group
+      ansible.builtin.set_fact:
+        _ui_hosts: "{{ _ui_hosts | default([]) + [_ui_host] }}"
+      vars:
+        _ui_host:
+          name: "{{ item }}"
+          variables:
+            node_status: "{{ hostvars[item]['node_status'] | default('', true) }}"
+            node_preferences: "{{ hostvars[item]['node_preferences'] | default({}, true) }}"
+            ipa_inventory: "{{ hostvars[item]['ipa_inventory'] | default({}, true) }}"
+            ipv4_ip: "{{ hostvars[item]['ipv4_ip'] | default('', true) }}"
+            ipv4LastOctet: "{{ hostvars[item]['ipv4LastOctet'] | default('', true) }}"
+      loop: "{{ groups['ocp'] }}"
+      loop_control:
+        label: "{{ item }}"
+      run_once: true
+      tags:
+        - prepare
+        - apply
+
+    - name: Build BIND and DHCP records from the ocp group
+      ansible.builtin.set_fact:
+        _network_plan: "{{ _network_input | network_records }}"
+      vars:
+        _network_input:
+          gateway: "{{ isc_dhcpd_network_gateway | default(networkGateway | default('', true), true) }}"
+          range_start: "{{ isc_dhcpd_start_ip | default('', true) }}"
+          range_end: "{{ isc_dhcpd_end_ip | default('', true) }}"
+          next_server: "{{ isc_dhcpd_pxe_next_server | default('', true) }}"
+          blueprint:
+            clusterName: "{{ clusterName | default('', true) }}"
+            baseDomain: "{{ baseDomain | default('', true) }}"
+            machineNetworkCidr: "{{ machineNetworkCidr | default('', true) }}"
+            dnsServers: "{{ dnsServers | default([], true) }}"
+            ntpServers: "{{ ntpServers | default([], true) }}"
+            genesisHostname: "{{ genesisHostname | default('', true) }}"
+            genesisIp: "{{ genesisIp | default('', true) }}"
+          hosts: "{{ _ui_hosts | default([]) }}"
+      run_once: true
+      tags:
+        - prepare
+        - apply
+
+    - name: Show the hosts written into BIND and DHCP
+      ansible.builtin.debug:
+        msg: "{{ _network_plan.applied }}"
+      run_once: true
+      tags:
+        - prepare
+        - apply
+
+    - name: Show hosts left out of BIND and DHCP
+      ansible.builtin.debug:
+        msg: "{{ _network_plan.skipped }}"
+      when: _network_plan.skipped | length > 0
+      run_once: true
+      tags:
+        - prepare
+        - apply
+
+    - name: Stop when the collected data cannot fill BIND and DHCP
+      ansible.builtin.assert:
+        that:
+          - _network_plan.error | length == 0
+        fail_msg: "{{ _network_plan.error }}"
+      run_once: true
+      tags:
+        - prepare
+        - apply
+
+    - name: Apply the container firewall and network policy
+      ansible.builtin.include_role:
+        name: ocp_infra_container_network
+      run_once: true
+      tags:
+        - apply
+
+    - name: Apply the BIND container config
+      ansible.builtin.include_role:
+        name: ocp_infra_dns
+      vars:
+        _ocp_infra_dns_server_ip: >-
+          {{ _dns_server_ip if _dns_server_ip is defined
+          else _network_plan.dns_server_ip }}
+        _ocp_infra_dns_allow_query: >-
+          {{ _dns_allow_query if _dns_allow_query is defined
+          else _network_plan.dns_allow_query }}
+        _ocp_infra_dns_domain: >-
+          {{ _dns_domain if _dns_domain is defined
+          else _network_plan.dns_domain }}
+        _ocp_infra_dns_nameserver: >-
+          {{ _dns_nameserver if _dns_nameserver is defined
+          else _network_plan.dns_nameserver }}
+        _ocp_infra_dns_reverse_zone: >-
+          {{ _dns_reverse_zone if _dns_reverse_zone is defined
+          else _network_plan.dns_reverse_zone }}
+        _ocp_infra_dns_forward_records: >-
+          {{ _dns_forward_records if _dns_forward_records is defined
+          else _network_plan.dns_forward_records }}
+        _ocp_infra_dns_cname_records: >-
+          {{ _dns_cname_records if _dns_cname_records is defined
+          else _network_plan.dns_cname_records }}
+        _ocp_infra_dns_ptr_records: >-
+          {{ _dns_ptr_records if _dns_ptr_records is defined
+          else _network_plan.dns_ptr_records }}
+        _ocp_infra_dns_loopback_zone: >-
+          {{ _dns_loopback_zone if _dns_loopback_zone is defined
+          else true }}
+      run_once: true
+      tags:
+        - apply
+
+    - name: Stop and disable DHCP and TFTP when hardware discovery is off
+      when: not (hw_collector_enabled | bool)
+      ansible.builtin.include_tasks: tasks/stop-pxe-services.yaml
+      run_once: true
+      tags:
+        - apply
+
+    - name: Apply the DHCP container config
+      ansible.builtin.include_role:
+        name: ocp_infra_isc_dhcpd
+      vars:
+        isc_dhcpd_subnet: "{{ _network_plan.isc_dhcpd_subnet }}"
+        isc_dhcpd_netmask: "{{ _network_plan.isc_dhcpd_netmask }}"
+        isc_dhcpd_start_ip: "{{ _network_plan.isc_dhcpd_start_ip }}"
+        isc_dhcpd_end_ip: "{{ _network_plan.isc_dhcpd_end_ip }}"
+        isc_dhcpd_network_gateway: "{{ _network_plan.isc_dhcpd_network_gateway }}"
+        isc_dhcpd_domain_name: "{{ _network_plan.isc_dhcpd_domain_name }}"
+        isc_dhcpd_dns1: "{{ _network_plan.isc_dhcpd_dns1 }}"
+        isc_dhcpd_ntp: "{{ _network_plan.isc_dhcpd_ntp }}"
+        isc_dhcpd_pxe_next_server: "{{ _network_plan.isc_dhcpd_pxe_next_server }}"
+        isc_dhcpd_hosts: "{{ _network_plan.isc_dhcpd_hosts }}"
+        isc_dhcpd_vlan_id: "{{ _network_plan.isc_dhcpd_vlan_id }}"
+      when: hw_collector_enabled | bool
+      run_once: true
+      tags:
+        - apply
+
+    - name: Install the TFTP container
+      ansible.builtin.include_role:
+        name: ocp_infra_tftp
+        tasks_from: install-tftp.yaml
+      when: hw_collector_enabled | bool
+      run_once: true
+      tags:
+        - apply
+
+    - name: Enable and start the TFTP container
+      ansible.builtin.systemd_service:
+        name: tftp
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: hw_collector_enabled | bool
+      run_once: true
+      tags:
+        - apply

@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# Podman registers published ports with firewalld.
+# Host-network containers (BIND, DHCP, TFTP) are filtered by the zone
+# because they do not publish ports.
+
+[network]
+firewall_driver = "{{ _ocp_infra_container_network_firewall_driver }}"

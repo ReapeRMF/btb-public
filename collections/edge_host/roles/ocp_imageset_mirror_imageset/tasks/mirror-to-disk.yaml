@@ -1,0 +1,12 @@
+- name: Mirror the Image Set to disk
+  ansible.builtin.shell: "umask 0022 && {{ ocp_imageset_mirror_imageset_oc_mirror_executable }} -c {{ ocp_imageset_mirror_imageset_config_file }} {{ ocp_imageset_mirror_imageset_destination }} --cache-dir {{ ocp_imageset_mirror_imageset_cache_dir }} --{{ ocp_imageset_mirror_imageset_oc_mirror_version }} > {{ ocp_imageset_mirror_imageset_oc_mirror_log_file }} 2>&1"  # yamllint disable-line rule:line-length
+  environment:
+    TMPDIR: "{{ ocp_imageset_mirror_imageset_tmp_dir }}"
+  async: 7200
+  poll: 0
+  register: mirror_task
+
+- name: Watch log file until job finishes
+  include_tasks: watch-mirror-log-file.yaml
+  vars:
+    job_id: "{{ mirror_task.ansible_job_id }}"

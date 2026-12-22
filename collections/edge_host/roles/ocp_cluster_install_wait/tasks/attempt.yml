@@ -1,0 +1,49 @@
+---
+# One attempt: bootstrap-complete, then install-complete. Both re-attach to
+# a running install, so an attempt after a timeout picks up where the last
+# one stopped. flock keeps two runs from waiting at once (exit 75).
+# The include loop's own when is evaluated for every item before any runs,
+# so the "already done" check lives here.
+
+- name: Run one attempt
+  when: not (_ocp_cluster_install_wait_done | bool)
+  block:
+    - name: Work out the time left
+      ansible.builtin.set_fact:
+        _ocp_cluster_install_wait_left: >-
+          {{ (_ocp_cluster_install_wait_deadline | int) - (now(utc=true).timestamp() | int) }}
+
+    # Attempt 2 and later: give a fast failure (API not up, DNS) time to
+    # clear. wait_for with only a timeout sleeps, and works under Semaphore
+    # where pause does not.
+    - name: Pause before re-attaching
+      ansible.builtin.wait_for:
+        timeout: >-
+          {{ [ocp_cluster_install_wait_retry_delay_seconds | int, _ocp_cluster_install_wait_left | int] | min }}
+      when:
+        - _ocp_cluster_install_wait_attempt > 0
+        - (ocp_cluster_install_wait_retry_delay_seconds | int) > 0
+        - (_ocp_cluster_install_wait_left | int) > 0
+
+    - name: Work out the time left after the pause
+      ansible.builtin.set_fact:
+        _ocp_cluster_install_wait_left: >-
+          {{ (_ocp_cluster_install_wait_deadline | int) - (now(utc=true).timestamp() | int) }}
+      when: _ocp_cluster_install_wait_attempt > 0
+
+    - name: Wait for each step
+      ansible.builtin.include_tasks: step.yml
+      loop:
+        - bootstrap-complete
+        - install-complete
+      loop_control:
+        loop_var: _ocp_cluster_install_wait_step
+      when: (_ocp_cluster_install_wait_left | int) > 0
+
+    - name: Report the attempt
+      ansible.builtin.debug:
+        msg: >-
+          Attempt {{ _ocp_cluster_install_wait_attempt + 1 }}:
+          {{ (_ocp_cluster_install_wait_done | bool) | ternary('install complete',
+             'stopped at ' ~ (_ocp_cluster_install_wait_last.step | default('the time limit'))
+             ~ ', exit ' ~ (_ocp_cluster_install_wait_last.rc | default('n/a'))) }}

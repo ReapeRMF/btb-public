@@ -1,0 +1,175 @@
+---
+- name: "Create the image directory {{ image.save }}"
+  ansible.builtin.file:
+    path: "{{ drive_stage }}/{{ image.save | dirname }}"
+    state: directory
+    mode: "0755"
+
+# Audit #5: a saved archive is replaced only by a finished save. The new
+# save goes to <archive>.partial and is moved over the old archive, so a
+# pull that fails (for example a rejected login) keeps the old archive
+# and its .digest. A .partial left by an interrupted run was never
+# verified, so it is dropped.
+- name: "Remove an unfinished save from an earlier run {{ image.save }}"
+  ansible.builtin.file:
+    path: "{{ drive_stage }}/{{ image.save }}.partial"
+    state: absent
+
+- name: "Check for a saved archive {{ image.save }}"
+  ansible.builtin.stat:
+    path: "{{ drive_stage }}/{{ image.save }}"
+  register: btb_saved_image
+
+- name: "Read the saved archive through to the end {{ image.save }}"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/check_archives.py"
+      - --stamp
+      - "{{ cache_dir }}/archive-checks"
+      - "{{ drive_stage }}/{{ image.save }}"
+  register: btb_archive_check
+  changed_when: false
+  failed_when: false
+  when:
+    - btb_saved_image.stat.exists | default(false)
+    - btb_saved_image.stat.size | default(0) | int > 0
+
+- name: "Remove a short archive {{ image.save }}"
+  ansible.builtin.file:
+    path: "{{ drive_stage }}/{{ image.save }}"
+    state: absent
+  when:
+    - btb_saved_image.stat.exists | default(false)
+    - btb_archive_check.rc | default(0) | int != 0
+
+- name: "Look up the recorded digest {{ image.pull }}"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/image_digest.py"
+      - "{{ btb_root }}/manifest/image-digests.txt"
+      - "{{ image.pull }}"
+  register: btb_image_digest
+  changed_when: false
+  check_mode: false
+
+- name: "Check the archive against its digest stamp {{ image.save }}"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/image_archive_stamp.py"
+      - check
+      - "{{ drive_stage }}/{{ image.save }}"
+      - "{{ btb_image_digest.stdout | trim }}"
+  register: btb_stamp_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - btb_saved_image.stat.exists | default(false)
+    - btb_saved_image.stat.size | default(0) | int > 0
+    - btb_archive_check.rc | default(0) | int == 0
+
+- name: "Remember whether the saved archive can be reused {{ image.save }}"
+  ansible.builtin.set_fact:
+    btb_digest_matches: "{{ (btb_stamp_check.rc | default(1) | int) == 0 }}"
+
+# Audit #6: REGISTRY_AUTH_FILE is a path, not the secret, so the pull is
+# not no_log. A failed pull shows podman's error instead of "censored".
+- name: "Pull the recorded digest {{ image.pull }}"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - pull
+      - "{{ image.pull | regex_replace(':[^/:]+$', '') }}@{{ btb_image_digest.stdout }}"
+  environment: >-
+    {{
+      {'REGISTRY_AUTH_FILE': _pull_secret_runtime_path | default(pull_secret_file)}
+      if image.auth == 'redhat'
+      else {}
+    }}
+  register: btb_image_pull
+  changed_when: btb_image_pull.rc == 0
+  when: >-
+    btb_saved_image.stat.size | default(0) | int == 0
+    or btb_archive_check.rc | default(0) | int != 0
+    or not (btb_digest_matches | bool)
+
+- name: "Tag the pulled image {{ image.tag_as }}"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - tag
+      - "{{ image.pull | regex_replace(':[^/:]+$', '') }}@{{ btb_image_digest.stdout }}"
+      - "{{ image.tag_as }}"
+  register: btb_image_tag
+  changed_when: btb_image_tag.rc == 0
+  when: >-
+    btb_saved_image.stat.size | default(0) | int == 0
+    or btb_archive_check.rc | default(0) | int != 0
+    or not (btb_digest_matches | bool)
+
+- name: "Save the image archive {{ image.save }}"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - save
+      - --format
+      - docker-archive
+      - --output
+      - "{{ drive_stage }}/{{ image.save }}.partial"
+      - "{{ image.tag_as }}"
+  register: btb_image_save
+  changed_when: btb_image_save.rc == 0
+  when: >-
+    btb_saved_image.stat.size | default(0) | int == 0
+    or btb_archive_check.rc | default(0) | int != 0
+    or not (btb_digest_matches | bool)
+
+# The old archive and .digest stay until this rename. Until the stamp is
+# rewritten below, the old .digest does not match, so a run that stops
+# here pulls again rather than reusing the new archive unchecked.
+- name: "Move the finished save over the old archive {{ image.save }}"
+  ansible.builtin.command:
+    argv:
+      - mv
+      - -f
+      - --
+      - "{{ drive_stage }}/{{ image.save }}.partial"
+      - "{{ drive_stage }}/{{ image.save }}"
+  register: btb_image_move
+  changed_when: btb_image_move.rc == 0
+  when: >-
+    btb_saved_image.stat.size | default(0) | int == 0
+    or btb_archive_check.rc | default(0) | int != 0
+    or not (btb_digest_matches | bool)
+
+- name: "Record the registry digest and archive sha256 {{ image.save }}"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/image_archive_stamp.py"
+      - write
+      - "{{ drive_stage }}/{{ image.save }}"
+      - "{{ btb_image_digest.stdout | trim }}"
+  register: btb_stamp_write
+  changed_when: btb_stamp_write.rc == 0
+  when: >-
+    btb_saved_image.stat.size | default(0) | int == 0
+    or btb_archive_check.rc | default(0) | int != 0
+    or not (btb_digest_matches | bool)
+
+- name: "Read the new archive through to the end {{ image.save }}"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/check_archives.py"
+      - --stamp
+      - "{{ cache_dir }}/archive-checks"
+      - "{{ drive_stage }}/{{ image.save }}"
+  changed_when: false
+  when: >-
+    btb_saved_image.stat.size | default(0) | int == 0
+    or btb_archive_check.rc | default(0) | int != 0
+    or not (btb_digest_matches | bool)

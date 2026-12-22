@@ -1,0 +1,164 @@
+---
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+# Podman publishes container ports with DNAT before firewalld sees them.
+# firewall_driver=firewalld puts those publishes back through the zone.
+# Every genesis service container uses the host network. The address is
+# genesisIp and the DHCP NIC is genesisNic, both from group_vars/ocp.yml.
+# Private container networks are for
+# OpenShift. Host httpd owns 8008. The UI owns 8080.
+# The seed nginx owns 8081. A container must not publish those.
+- name: Refuse a container publish on a extra_roles host port
+  ansible.builtin.assert:
+    that:
+      - item.port | string not in _ocp_infra_container_network_reserved_host_ports
+    fail_msg: >-
+      {{ item.owner }} publishes {{ item.port }}/{{ item.proto }}.
+      That port belongs to host httpd or nginx.
+  loop: "{{ _ocp_infra_container_network_published_ports }}"
+  loop_control:
+    label: "{{ item.owner }} {{ item.port }}/{{ item.proto }}"
+
+- name: Require firewalld on the host
+  ansible.builtin.stat:
+    path: /usr/bin/firewall-cmd
+  register: _container_network_firewall_cmd
+
+- name: Stop when firewalld is not installed
+  ansible.builtin.assert:
+    that:
+      - _container_network_firewall_cmd.stat.exists
+    fail_msg: >-
+      firewalld is not installed. The airgap payload must include the
+      firewalld RPM. Published container ports would bypass the zone
+      without it.
+
+- name: Enable firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    enabled: true
+    state: started
+
+- name: Create the containers network drop-in directory
+  ansible.builtin.file:
+    path: "{{ _ocp_infra_container_network_conf_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Send published container ports through firewalld
+  ansible.builtin.template:
+    src: 10-firewall.conf.j2
+    dest: "{{ _ocp_infra_container_network_conf_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the container network drop-in
+  ansible.builtin.slurp:
+    src: "{{ _ocp_infra_container_network_conf_file }}"
+  register: _container_network_dropin
+
+- name: Require the firewalld podman driver
+  ansible.builtin.assert:
+    that:
+      - _container_network_driver_line in _container_network_dropin_body
+    fail_msg: >-
+      {{ _ocp_infra_container_network_conf_file }} must set the podman firewall
+      driver to firewalld.
+  vars:
+    _container_network_dropin_body: "{{ _container_network_dropin.content | b64decode }}"
+    _container_network_driver_line: "firewall_driver = \"{{ _ocp_infra_container_network_firewall_driver }}\""
+
+- name: Open host-network container services
+  ansible.posix.firewalld:
+    zone: "{{ _ocp_infra_container_network_zone }}"
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ _ocp_infra_container_network_firewalld_services }}"
+  when: _ocp_infra_container_network_host_services | bool
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: reloaded
+  when: _ocp_infra_container_network_host_services | bool
+
+- name: Open the genesis content port
+  ansible.posix.firewalld:
+    zone: "{{ _ocp_infra_container_network_zone }}"
+    port: "{{ item.port }}/{{ item.proto }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ _ocp_infra_container_network_host_ports }}"
+  when: _ocp_infra_container_network_host_services | bool
+  loop_control:
+    label: "{{ item.owner }} {{ item.port }}/{{ item.proto }}"
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: reloaded
+  when: _ocp_infra_container_network_host_services | bool
+
+- name: Label the genesis content port for httpd
+  community.general.seport:
+    ports: "{{ item.port }}"
+    proto: "{{ item.proto }}"
+    setype: "{{ item.selinux_type }}"
+    state: present
+  loop: "{{ _ocp_infra_container_network_host_ports }}"
+  when:
+    - _ocp_infra_container_network_host_services | bool
+    - item.selinux_type | default('') | length > 0
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto }} {{ item.selinux_type }}"
+
+- name: Open published container ports in the zone
+  ansible.posix.firewalld:
+    zone: "{{ _ocp_infra_container_network_zone }}"
+    port: "{{ item.port }}/{{ item.proto }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ _ocp_infra_container_network_published_ports }}"
+  loop_control:
+    label: "{{ item.owner }} {{ item.port }}/{{ item.proto }}"
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: reloaded
+
+- name: Check ports extra_roles keeps closed
+  ansible.builtin.command:
+    argv:
+      - firewall-cmd
+      - --permanent
+      - --zone={{ _ocp_infra_container_network_zone }}
+      - --query-port={{ item.port }}/{{ item.proto }}
+  loop: "{{ _ocp_infra_container_network_forbidden_ports }}"
+  register: _container_network_forbidden
+  changed_when: false
+  failed_when: false
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto }}"
+
+- name: Refuse a firewall opening extra_roles closed
+  ansible.builtin.assert:
+    that:
+      - item.rc == 1
+    fail_msg: >-
+      {{ item.item.port }}/{{ item.item.proto }} is open in the
+      {{ _ocp_infra_container_network_zone }} zone. {{ item.item.reason }}.
+  loop: "{{ _container_network_forbidden.results }}"
+  loop_control:
+    label: "{{ item.item.port }}/{{ item.item.proto }}"

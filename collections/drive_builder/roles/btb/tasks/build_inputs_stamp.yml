@@ -1,0 +1,16 @@
+---
+# Record what built an archive, after a finished save. Inputs (vars):
+#   archive_list    the same list given to archive_ready.yml; the stamp is
+#                   cache/build-inputs/<first archive>.inputs (builder only)
+#   archive_inputs  the same inputs given to archive_ready.yml
+# Writing a stamp is a change only when a build ran, so this file is
+# included only after one.
+
+- name: "Record the build inputs {{ archive_list[0] }}"
+  ansible.builtin.command:
+    argv: "{{ ['python3', btb_root ~ '/scripts/build_inputs.py', 'write', '--base', btb_root, '--stamp',
+               cache_dir ~ '/build-inputs/'
+               ~ (archive_list[0] | regex_replace('/', '__')) ~ '.inputs'] + archive_inputs }}"
+  register: btb_build_inputs_write
+  changed_when: true
+  when: btb_build_inputs_check_enabled | bool

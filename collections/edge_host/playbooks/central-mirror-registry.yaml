@@ -1,0 +1,225 @@
+- name: Configure the central mirror registry
+  hosts: central_mirror_registry
+  become: true
+
+  vars_files:
+    # Defined in group_vars/all/site.yml
+    - "{{ global_vars_file }}"
+    # Defined in host_vars/central.yaml
+    - "{{ central_vars_file }}"
+
+  pre_tasks:
+    # Optional extra hardening roles: when custom_site_role_enabled is true but
+    # roles/extra_roles is not installed, stop early with a message that says
+    # what to do. Look where Ansible looks for roles: roles/ next to the
+    # playbook (Semaphore bundle layout), the configured roles_path, and the
+    # playbook directory. Runs on the controller, where roles are loaded from.
+    - name: Look for the optional extra hardening roles
+      ansible.builtin.stat:
+        path: "{{ item }}/extra_roles"
+      loop: >-
+        {{ ([playbook_dir ~ '/roles']
+            + (lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH') | list)
+            + [playbook_dir]) | unique | list }}
+      register: _custom_site_role_check
+      delegate_to: localhost
+      become: false
+      run_once: true
+      check_mode: false
+      when: custom_site_role_enabled | default(false) | bool
+
+    - name: Require the optional extra hardening roles when custom_site_role_enabled is true
+      ansible.builtin.assert:
+        that:
+          - >-
+            _custom_site_role_check.results | default([])
+            | selectattr('stat.isdir', 'defined')
+            | selectattr('stat.isdir') | list | length > 0
+        fail_msg: >-
+          custom_site_role_enabled is true, but the optional extra hardening roles are
+          not installed under roles/extra_roles. Install them (for example from
+          the site overlay's roles/ directory, $BTB_SITE_DIR/roles/extra_roles),
+          or set custom_site_role_enabled: false.
+        success_msg: The optional extra hardening roles are installed.
+      delegate_to: localhost
+      become: false
+      run_once: true
+      when: custom_site_role_enabled | default(false) | bool
+
+    # Optional extra OS hardening: runs only when custom_site_role_enabled is true
+    # (default false). include_role resolves at run time, after group_vars,
+    # host_vars, and the site overlay load, so the flag works without -e. A
+    # skipped include_role never loads its role, so the play also runs when
+    # the optional roles are not installed. tags: always keeps --tags and
+    # --skip-tags working as for the old static roles: entries; public: true
+    # exposes the role defaults to later tasks, as roles: did.
+    - name: Apply optional extra hardening role extra_roles/rhel9/{{ item }}
+      ansible.builtin.include_role:
+        name: extra_roles/rhel9/{{ item }}
+        public: true
+      loop:
+        - AC
+        - AU
+        - CM
+        - IA
+        - MA
+        - SC
+        - SI
+      loop_control:
+        label: "{{ item }}"
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - always
+
+  # Apply service configuration roles
+  tasks:
+    - name: Apply ocp_infra_central_mirror_registry role
+      ansible.builtin.include_role:
+        name: ocp_infra_central_mirror_registry
+      vars:
+        # Pull from the global_vars_file and set the ocp_infra_central_mirror_registry role variables
+        ocp_infra_central_mirror_registry_network_address: >-
+          {{ central_mirror_registry_network_address if central_mirror_registry_network_address is defined
+          else network.address }}
+        ocp_infra_central_mirror_registry_netmask: >-
+          {{ central_mirror_registry_netmask if central_mirror_registry_netmask is defined
+          else network.subnet_mask }}
+        ocp_infra_central_mirror_registry_network_gateway: >-
+          {{ central_mirror_registry_network_gateway if central_mirror_registry_network_gateway is defined
+          else (network.address ~ '.' ~ network.gateway_ipv4_ip) }}
+        ocp_infra_central_mirror_registry_network_dns1: >-
+          {{ central_mirror_registry_network_dns1 if central_mirror_registry_network_dns1 is defined
+          else (network.address ~ '.' ~ network.dns1_ipv4_ip) }}
+        ocp_infra_central_mirror_registry_network_dns2: >-
+          {{ central_mirror_registry_network_dns2 if central_mirror_registry_network_dns2 is defined
+          else (network.address ~ '.' ~ network.dns2_ipv4_ip) }}
+        ocp_infra_central_mirror_registry_domain_name: >-
+          {{ central_mirror_registry_domain_name if central_mirror_registry_domain_name is defined
+          else network.domain_name }}
+        ocp_infra_central_mirror_registry_ocp_config_staging_root_dir: >-
+          {{ central_mirror_registry_ocp_config_staging_root_dir if central_mirror_registry_ocp_config_staging_root_dir
+          is defined
+          else config_root_path }}
+
+        # Pull from the central_vars_file and set the ocp_infra_central_mirror_registry role variables
+        ocp_infra_central_mirror_registry_ethernet_connection: >-
+          {{ central_mirror_registry_ethernet_connection if central_mirror_registry_ethernet_connection is defined
+          else (connections[0].name) }}
+        ocp_infra_central_mirror_registry_ethernet_interface: >-
+          {{ central_mirror_registry_ethernet_interface if central_mirror_registry_ethernet_interface is defined
+          else (connections[0].interface) }}
+        ocp_infra_central_mirror_registry_server_hostname: >-
+          {{ central_mirror_registry_server_hostname if central_mirror_registry_server_hostname is defined
+          else hostname }}
+        ocp_infra_central_mirror_registry_server_fqdn: >-
+          {{ central_mirror_registry_server_fqdn if central_mirror_registry_server_fqdn is defined
+          else (hostname ~ '.' ~ network.domain_name) }}
+        ocp_infra_central_mirror_registry_server_ip: >-
+          {{ central_mirror_registry_server_ip if central_mirror_registry_server_ip is defined
+          else (network.address ~ '.' ~ (connections[1].ipv4_ip)) }}
+      tags:
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply ocp_cluster_clients_oc role for OC client(s)
+      ansible.builtin.include_role:
+        name: ocp_cluster_clients_oc
+      vars:
+        ocp_cluster_clients_oc_binary_version: "{{ ocp_clients_oc_binary_version if ocp_clients_oc_binary_version is defined else item.version }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_clients_oc_binary_download_url: "{{ ocp_clients_oc_binary_download_url if ocp_clients_oc_binary_download_url is defined else item.download_url }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_clients_oc_binary_stage_dir: "{{ ocp_clients_oc_binary_stage_dir if ocp_clients_oc_binary_stage_dir is defined else item.stage_dir }}"  # yamllint disable-line rule:line-length
+      # Loop through the array of OC clients defined in the central_vars_file
+      loop: "{{ ocp_tools.oc | default([]) }}"
+      tags:
+        - OC_Client
+        - oc_client
+
+    - name: Apply ocp_cluster_clients_oc_mirror role for OC mirror plugin(s)
+      ansible.builtin.include_role:
+        name: ocp_cluster_clients_oc_mirror
+      vars:
+        # Pull from the central_vars_file and set the ocp_cluster_clients_oc_mirror role variables
+        ocp_cluster_clients_oc_mirror_version: "{{ item.version }}"
+        ocp_cluster_clients_oc_mirror_binary_download_url: "{{ ocp_clients_oc_mirror_binary_download_url if ocp_clients_oc_mirror_binary_download_url is defined else item.download_url }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_clients_oc_mirror_binary_stage_dir: "{{ ocp_clients_oc_mirror_binary_stage_dir if ocp_clients_oc_mirror_binary_stage_dir is defined else item.stage_dir }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_clients_oc_mirror_workspace_dir: "{{ ocp_clients_oc_mirror_workspace_dir if ocp_clients_oc_mirror_workspace_dir is defined else item.workspace_dir }}"  # yamllint disable-line rule:line-length
+      # Loop through the array of OC mirror plugins defined in the central_vars_file
+      loop: "{{ ocp_tools.oc_mirror | default([]) }}"
+      tags:
+        - OC_Mirror
+        - oc_mirror
+
+    - name: Apply ocp_imageset_quay role
+      ansible.builtin.include_role:
+        name: ocp_imageset_quay
+      vars:
+        ocp_imageset_quay_server_fqdn: >-
+          {{ quay_server_fqdn if quay_server_fqdn is defined
+          else (hostname ~ '.' ~ network.domain_name) }}
+        ocp_imageset_quay_preferred_url_scheme: >-
+          {{ quay_preferred_url_scheme if quay_preferred_url_scheme is defined
+          else container_registry.url_scheme }}
+        ocp_imageset_quay_container_name: >-
+          {{ quay_container_name if quay_container_name is defined
+          else container_registry.name }}
+        ocp_imageset_quay_container_image: >-
+          {{ quay_container_image if quay_container_image is defined
+          else container_registry.image }}
+        ocp_imageset_quay_db_container_name: >-
+          {{ quay_db_container_name if quay_db_container_name is defined
+          else container_registry.database.name }}
+        ocp_imageset_quay_db_container_image: >-
+          {{ quay_db_container_image if quay_db_container_image is defined
+          else container_registry.database.image }}
+        ocp_imageset_quay_redis_container_name: >-
+          {{ quay_redis_container_name if quay_redis_container_name is defined
+          else container_registry.cache.name }}
+        ocp_imageset_quay_redis_container_image: >-
+          {{ quay_redis_container_image if quay_redis_container_image is defined
+          else container_registry.cache.image }}
+        ocp_imageset_quay_users: >-
+          {{ quay_users if quay_users is defined
+          else container_registry.users }}
+        ocp_imageset_quay_orgs: >-
+          {{ quay_orgs if quay_orgs is defined
+          else container_registry.orgs }}
+      when:
+        - container_registry is defined
+        - container_registry is mapping
+      tags:
+        - Quay
+        - quay
+      no_log: true
+
+    - name: Apply ocp_imageset_imageset_config role
+      ansible.builtin.include_role:
+        name: ocp_imageset_imageset_config
+      vars:
+        ocp_imageset_imageset_config_ocp_config_staging_root_dir: "{{ config_root_path }}"
+        ocp_imageset_imageset_config_oc_mirror_workspace_dir: >-
+          {{ imageset_config_oc_mirror_workspace_dir if imageset_config_oc_mirror_workspace_dir is defined
+          else item.workspace_dir }}
+        ocp_imageset_imageset_config_ocp_imageset_config_filename: "{{ item.workspace_dir }}/ocp-isc.yaml"
+        ocp_imageset_imageset_config_ocp_imageset_config_platform: >-
+          {{ imageset_config_ocp_imageset_config_platform if imageset_config_ocp_imageset_config_platform is defined
+          else item.platform }}
+        ocp_imageset_imageset_config_ocp_imageset_config_operators: >-
+          {{ imageset_config_ocp_imageset_config_operators if imageset_config_ocp_imageset_config_operators is defined
+          else item.operators }}
+      # Loop through the array of image sets defined in the central_vars file
+      loop: "{{ ocp_imagesets | default([]) }}"
+      tags:
+        - Imageset
+        - imageset
+
+    - name: Apply ocp_imageset_central role
+      ansible.builtin.include_role:
+        name: ocp_imageset_central
+      vars:
+        # Pull from the central_vars_file and set the ocp_imageset_central role variables
+        ocp_imageset_central_mirror_registry_fqdn: >-
+          {{ central_mirror_registry_fqdn if central_mirror_registry_fqdn is defined
+          else (hostname ~ '.' ~ network.domain_name) }}
+        ocp_imageset_central_ocp_config_staging_root_dir: >-
+          {{ central_ocp_config_staging_root_dir if central_ocp_config_staging_root_dir is defined
+          else config_root_path }}

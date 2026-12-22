@@ -1,0 +1,210 @@
+---
+# Build only when the stamped inputs differ. The stamp holds sha256 sums,
+# not times, so it is the same bytes on every run with the same inputs.
+
+- name: Read the installer checksum
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_agent_iso_installer_bin }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: _ocp_cluster_agent_iso_bin_sum
+
+# Markers that say the nodes booted from the ISO, an install is running or
+# it finished. A rebuild replaces auth/ and the installer state, so any of
+# them blocks a rebuild unless forced.
+- name: Read the previous stamp, ISO and install markers
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_agent_iso_install_dir }}/{{ item }}"
+    get_checksum: false
+  loop:
+    - .btb-agent-iso.json
+    - "{{ ocp_cluster_agent_iso_iso_filename }}"
+    - .btb-install-complete.json
+    - .btb-install-started.json
+    - .btb-nodes-booted.json
+    - .openshift_install_state.json
+    # The role creates .btb-src before its first build, so state without a
+    # stamp but with .btb-src is an interrupted build of ours, not a dir
+    # someone built by hand.
+    - .btb-src
+  register: _ocp_cluster_agent_iso_state
+
+- name: Load the previous stamp
+  ansible.builtin.slurp:
+    src: "{{ ocp_cluster_agent_iso_install_dir }}/.btb-agent-iso.json"
+  register: _ocp_cluster_agent_iso_old_stamp
+  when: _ocp_cluster_agent_iso_state.results[0].stat.exists
+
+- name: Work out whether the ISO must be built
+  ansible.builtin.set_fact:
+    _ocp_cluster_agent_iso_stamp:
+      inputs:
+        install-config.yaml: "{{ _ocp_cluster_agent_iso_input_sums[0] }}"
+        agent-config.yaml: "{{ _ocp_cluster_agent_iso_input_sums[1] }}"
+        installer: "{{ _ocp_cluster_agent_iso_bin_sum.stat.checksum }}"
+      iso: "{{ ocp_cluster_agent_iso_iso_filename }}"
+    _ocp_cluster_agent_iso_old: >-
+      {{ (_ocp_cluster_agent_iso_old_stamp.content | default('e30=') | b64decode | from_json) }}
+
+- name: Decide
+  ansible.builtin.set_fact:
+    ocp_cluster_agent_iso_built: >-
+      {{ (ocp_cluster_agent_iso_force | bool)
+         or not _ocp_cluster_agent_iso_state.results[1].stat.exists
+         or (_ocp_cluster_agent_iso_old.inputs | default({})) != _ocp_cluster_agent_iso_stamp.inputs }}
+    ocp_cluster_agent_iso_iso_path: "{{ ocp_cluster_agent_iso_install_dir }}/{{ ocp_cluster_agent_iso_iso_filename }}"
+
+- name: Work out which markers block a rebuild
+  ansible.builtin.set_fact:
+    _ocp_cluster_agent_iso_blockers: >-
+      {{ (_ocp_cluster_agent_iso_state.results[2:5] | selectattr('stat.exists')
+          | map(attribute='item') | list)
+         + (['.openshift_install_state.json without .btb-agent-iso.json (built by hand)']
+            if (_ocp_cluster_agent_iso_state.results[5].stat.exists
+                and not _ocp_cluster_agent_iso_state.results[0].stat.exists
+                and not _ocp_cluster_agent_iso_state.results[6].stat.exists) else []) }}
+
+- name: Refuse to rebuild over a started or finished install
+  ansible.builtin.assert:
+    that:
+      - not (ocp_cluster_agent_iso_built | bool)
+        or _ocp_cluster_agent_iso_blockers | length == 0
+        or (ocp_cluster_agent_iso_force | bool)
+    fail_msg: >-
+      {{ ocp_cluster_agent_iso_install_dir }} has
+      {{ _ocp_cluster_agent_iso_blockers | join(', ') }}, and the config pair
+      or installer changed (or the ISO is missing). The nodes booted, an
+      install is running or it finished there. A new ISO would replace auth/
+      and the installer state, and lock you out of that cluster. Use a new
+      install dir, or set ocp_cluster_install_force=true if you really mean
+      to reinstall (that also removes the boot, started and complete markers).
+
+- name: Report a skipped build
+  ansible.builtin.debug:
+    msg: The agent ISO matches its stamped inputs. Not rebuilding.
+  when: not (ocp_cluster_agent_iso_built | bool)
+
+# --check cannot stage files into a dir it did not create, so it reports
+# the build as a change and stops there.
+- name: Report the build --check would run
+  ansible.builtin.debug:
+    msg: The agent ISO would be built in {{ ocp_cluster_agent_iso_install_dir }}.
+  changed_when: true
+  when:
+    - ocp_cluster_agent_iso_built | bool
+    - ansible_check_mode
+
+- name: Build the agent ISO
+  when:
+    - ocp_cluster_agent_iso_built | bool
+    - not ansible_check_mode
+  block:
+    - name: Create the install dir
+      ansible.builtin.file:
+        path: "{{ ocp_cluster_agent_iso_install_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: Create the kept-copy directory
+      ansible.builtin.file:
+        path: "{{ ocp_cluster_agent_iso_install_dir }}/.btb-src"
+        state: directory
+        mode: "0700"
+
+    - name: Keep a copy of the config pair (the installer deletes its inputs)
+      ansible.builtin.copy:
+        src: "{{ _ocp_cluster_agent_iso_src }}/{{ item }}"
+        dest: "{{ ocp_cluster_agent_iso_install_dir }}/.btb-src/{{ item }}"
+        remote_src: true
+        mode: "0600"
+      loop:
+        - install-config.yaml
+        - agent-config.yaml
+      # install-config.yaml carries the pull secret.
+      no_log: true
+
+    - name: Place the config pair in the install dir
+      ansible.builtin.copy:
+        src: "{{ ocp_cluster_agent_iso_install_dir }}/.btb-src/{{ item }}"
+        dest: "{{ ocp_cluster_agent_iso_install_dir }}/{{ item }}"
+        remote_src: true
+        mode: "0600"
+      loop:
+        - install-config.yaml
+        - agent-config.yaml
+      no_log: true
+
+    # An interrupted build must never leave a stamp that matches the old
+    # inputs beside a half-written ISO, so the stamp goes first.
+    - name: Remove the old stamp before the build
+      ansible.builtin.file:
+        path: "{{ ocp_cluster_agent_iso_install_dir }}/.btb-agent-iso.json"
+        state: absent
+
+    # A forced rebuild starts a new install: the old markers no longer
+    # describe it, and would stop node boot or the wait.
+    - name: Remove the old install markers on a forced rebuild
+      ansible.builtin.file:
+        path: "{{ ocp_cluster_agent_iso_install_dir }}/{{ item }}"
+        state: absent
+      loop:
+        - .btb-install-complete.json
+        - .btb-install-started.json
+        - .btb-nodes-booted.json
+      when: ocp_cluster_agent_iso_force | bool
+
+    - name: Run openshift-install agent create image
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_cluster_agent_iso_installer_bin }}"
+          - agent
+          - create
+          - image
+          - --dir
+          - "{{ ocp_cluster_agent_iso_install_dir }}"
+      changed_when: true
+
+    - name: Check the ISO was written
+      ansible.builtin.stat:
+        path: "{{ ocp_cluster_agent_iso_iso_path }}"
+      register: _ocp_cluster_agent_iso_new_iso
+
+    - name: Stop when the ISO is missing
+      ansible.builtin.assert:
+        that:
+          - _ocp_cluster_agent_iso_new_iso.stat.exists
+        fail_msg: >-
+          openshift-install exited 0 but {{ ocp_cluster_agent_iso_iso_path }}
+          is missing. Check ocp_cluster_agent_iso_iso_filename.
+
+    - name: Write the input stamp
+      ansible.builtin.copy:
+        content: "{{ _ocp_cluster_agent_iso_stamp | to_nice_json }}\n"
+        dest: "{{ ocp_cluster_agent_iso_install_dir }}/.btb-agent-iso.json"
+        # Sums of a file that carries the mirror credentials.
+        mode: "0600"
+
+- name: Check auth/
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_agent_iso_install_dir }}/auth/{{ item }}"
+  loop:
+    - kubeconfig
+    - kubeadmin-password
+  register: _ocp_cluster_agent_iso_auth
+
+# auth/ holds cluster-admin credentials: 0700 dir, 0600 files, owned by
+# whoever ran the installer (root on the edge host).
+- name: Keep auth/ at 0700
+  ansible.builtin.file:
+    path: "{{ ocp_cluster_agent_iso_install_dir }}/auth"
+    state: directory
+    mode: "0700"
+  when: _ocp_cluster_agent_iso_auth.results | selectattr('stat.exists') | list | length > 0
+
+- name: Keep auth/ files at 0600
+  ansible.builtin.file:
+    path: "{{ item.stat.path }}"
+    mode: "0600"
+  loop: "{{ _ocp_cluster_agent_iso_auth.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item }}"

@@ -1,0 +1,8 @@
+# Recorded digests. Fetch and the imageset pull these references by digest.
+# ubi9/ubi:latest was inspected on 2026-11-19. Re-run ./btb site.yml to refresh.
+registry.access.redhat.com/ubi9/ubi:latest sha256:e45746866f611d164042b961cd83f1093c4fdb422d9b99fcf23ff951626044f8
+registry.access.redhat.com/hi/postgresql:18.6 sha256:a448becd1c47f4c525c7d7123fb8fc735c718d1e75f113ca7a933afadddd2e83
+registry.access.redhat.com/hi/valkey:9.0 sha256:7cc987b1f9c581b9eb3115b4e728a795bb35d188d57eccce8ad54d7b5bb5d94f
+quay.io/centos/centos:stream9 sha256:99a7748660352b7d87e5689805ddafa6209d6019d0c5b642b5354656dff02be3
+docker.io/library/python:3.12-slim sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54
+docker.io/library/python:3.13-alpine sha256:6926a1245f1c4a6382607ebb4483e91f8cf1a84a323b69083f50b6d76b8663c7

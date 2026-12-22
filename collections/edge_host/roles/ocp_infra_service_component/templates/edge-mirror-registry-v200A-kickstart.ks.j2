@@ -1,0 +1,110 @@
+text
+harddrive --partition=/dev/sda1 --dir=/
+lang en_US.UTF-8
+keyboard us
+network --device={{ service_component_kickstart_nic_device }} --vlanid={{ service_component_kickstart_vlan_id }} --bootproto=static --ip={{ service_component_kickstart_ipv4_address }} --netmask={{ service_component_kickstart_netmask }} --gateway={{ service_component_kickstart_gateway }} --nameserver={{ service_component_kickstart_dns1 }} --hostname={{ service_component_kickstart_hostname }}
+rootpw --iscrypted {{ ocp_infra_service_component_kickstart_root_password_hash }} --allow-ssh
+timezone Etc/GMT
+eula --agreed
+bootloader --location=mbr --boot-drive={{ service_component_kickstart_boot_disk_device }} --append="pti=on vsyscall=none page_poison=1 init_on_free=1 audit=1 audit_backlog_limit=8192 fips=1" --iscrypted --password={{ ocp_infra_service_component_kickstart_grub_pbkdf2 }}
+
+clearpart --all --drives={{ service_component_kickstart_boot_disk_device }} --initlabel
+zerombr
+ignoredisk --only-use={{ service_component_kickstart_boot_disk_device }}
+part /boot --fstype="xfs" --ondisk={{ service_component_kickstart_data_disk_device }} --size=1000 --fsoptions=nodev,nosuid
+part /boot/efi --fstype="xfs" --ondisk={{ service_component_kickstart_data_disk_device }} --size=1000 --fsoptions=nodev,nosuid
+part pv.01 --size=1 --grow --ondisk={{ service_component_kickstart_data_disk_device }}
+volgroup rhelVG pv.01
+logvol swap --recommended --vgname=rhelVG --fstype=swap --name=swap
+logvol / --vgname=rhelVG --fstype=xfs --size=20000 --name=root
+logvol /home --vgname=rhelVG --fstype=xfs --size=15000 --name=home --fsoptions=nodev,noexec,nosuid
+logvol /tmp --vgname=rhelVG --fstype=xfs --size=5000 --name=temp --fsoptions=nodev,noexec,nosuid
+logvol /var/tmp --vgname=rhelVG --fstype=xfs --size=5000 --name=vartemp --fsoption=nodev,noexec,nosuid
+logvol /var/log --vgname=rhelVG --fstype=xfs --size=5000 --name=varlog --fsoption=nodev,noexec,nosuid
+logvol /var/log/audit --vgname=rhelVG --fstype=xfs --size=5000 --name=audit --fsoption=nodev,noexec,nosuid
+logvol /var --vgname=rhelVG --fstype=xfs --size=1 --grow --name=var --fsoption=nodev
+
+%packages
+
+@^graphical-server-environment
+ipa-client
+python3-jsonschema
+httpd
+
+%end
+
+%post --nochroot --log=/mnt/sysimage/root/rsync.log
+
+# Copy content from removable media to local drive
+mkdir -p /mnt/sysimage/var/apps/ocp-rpms
+cp -r /run/install/repo/ocp-rpms/* /mnt/sysimage/var/apps/ocp-rpms/
+rsync -av /run/install/repo/html/ /mnt/sysimage/var/www/html/
+
+%end
+
+%post
+
+# Stage configuration script to be run after first boot
+cat << 'EOF' > /root/configure.sh
+echo 'Enabling web server...'
+sed -i 's/^Listen 80.*$/Listen 8080/' /etc/httpd/conf/httpd.conf
+systemctl restart httpd
+systemctl stop firewalld
+
+echo 'Installing OS Updates...'
+dnf update -y
+
+echo 'Installing Ansible packages...'
+dnf install -y ansible
+dnf install -y python3-jsonschema
+dnf install -y ntfs-3g
+
+echo 'Installing Ansible collections...'
+cd /var/www/html/pub/ansible/collections
+/usr/bin/ansible-galaxy collection install -r requirements.yml -p /usr/lib/python3.9/site-packages/ansible_collections
+
+echo 'Installing OCP RPMs...'
+dnf install -y --nogpgcheck /var/apps/ocp-rpms/ocp-configurator*.rpm
+dnf install -y --nogpgcheck /var/apps/ocp-rpms/legacy-ansible-roles*.rpm
+dnf install -y --nogpgcheck /var/apps/ocp-rpms/extra-site-ansible-roles*.rpm
+dnf install -y --nogpgcheck /var/apps/ocp-rpms/legacy-ansible-playbooks*.rpm
+
+echo 'Running Ansible playbook for configuration...'
+ansible-playbook -c local -i /etc/ansible/playbooks/ocp/hosts /etc/ansible/playbooks/ocp/edge-mirror-registry.yaml --ask-vault-pass --extra-vars "config_root_path=/var/ocp-config/ocp/dev/legacy-profile"
+
+systemctl set-default graphical.target
+EOF
+
+chmod 0540 /root/configure.sh
+
+cat << 'EOF' > /etc/yum.repos.d/local-redhat.repo
+[local-baseos]
+name=RHEL 9 BaseOS - Local Sync
+baseurl=http://localhost:8080/pub/repos/rhel-9-for-x86_64-baseos-rpms
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
+
+EOF
+
+cat << 'EOF' >> /etc/yum.repos.d/local-redhat.repo
+[local-appstream]
+name=RHEL 9 Appstream - Local Sync
+baseurl=http://localhost:8080/pub/repos/rhel-9-for-x86_64-appstream-rpms
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
+
+EOF
+
+cat << 'EOF' >> /etc/yum.repos.d/local-epel.repo
+[local-epel]
+name=EPEL 9 - Local Sync
+baseurl=http://localhost:8080/pub/repos/epel
+enabled=1
+gpgcheck=0
+gpgkey=http://localhost/pub/repos/epel/RPM-GPG-KEY-EPEL-9
+
+EOF
+
+%end

@@ -1,0 +1,17 @@
+---
+namespace: btb
+name: edge_host
+version: "1.0.0"
+readme: README.md
+authors:
+  - ReapeRMF
+description: >-
+  In-repo edge host collection. Not published to Ansible Galaxy.
+  The stager maps roles, playbooks, and the seed inventory onto
+  OEMDRV ansible/.
+license:
+  - MIT-0
+tags:
+  - infrastructure
+  - linux
+repository: https://github.com/ReapeRMF/btb-public

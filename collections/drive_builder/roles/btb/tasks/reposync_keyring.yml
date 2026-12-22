@@ -1,0 +1,37 @@
+---
+# Reusable: build a private rpm keyring that holds only one pinned key,
+# and fail with a plain message before any download if it can't be used.
+# Other plays (for example a package-trim step) can include this file and
+# pass the same dnf argument: --installroot {{ btb_reposync_keyring_dir }}.
+#
+# Inputs (vars):
+#   btb_reposync_keyring_file  path to the vendored key file
+#   btb_reposync_keyring_pin   pin name in scripts/require_pinned_key.py (epel-9, redhat-release-2)
+#   btb_reposync_keyring_name  short name, usually the repo id
+# Output (fact):
+#   btb_reposync_keyring_dir  {{ cache_dir }}/reposync-keyring/<name>
+#
+# dnf reposync --gpgcheck checks packages against the rpm database under
+# --installroot and never imports the repo's gpgkey= file. Against the
+# host rpmdb every EPEL package failed with "No corresponding key was
+# found." This keyring needs no root and leaves the host rpmdb alone.
+# The directory is scratch and rebuilt on every run, so it is not a change.
+
+- name: "Name the private keyring directory {{ btb_reposync_keyring_name }}"
+  ansible.builtin.set_fact:
+    btb_reposync_keyring_dir: "{{ cache_dir }}/reposync-keyring/{{ btb_reposync_keyring_name }}"
+
+- name: "Build the private signing keyring and check it before any download {{ btb_reposync_keyring_name }}"
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/reposync-keyring.sh"
+      - "{{ btb_reposync_keyring_dir }}"
+      - "{{ btb_reposync_keyring_file }}"
+      - "{{ btb_reposync_keyring_pin }}"
+      - "{{ btb_root }}"
+  changed_when: false
+  check_mode: false
+  # Intentional: in --check this still runs, so the preflight fails
+  # before the sync. It only rebuilds the scratch keyring under the
+  # cache, never staged packages, and never the host rpmdb.

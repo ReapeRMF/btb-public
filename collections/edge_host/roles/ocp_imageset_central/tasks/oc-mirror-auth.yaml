@@ -1,0 +1,7 @@
+- name: Create mirror_push User Auth File
+  ansible.builtin.template:
+    src: mirror-push.json.j2
+    dest: "{{ ocp_imageset_central_oc_binary_stage_dir }}/mirror-push.json"
+    owner: root
+    group: root
+    mode: "0640"

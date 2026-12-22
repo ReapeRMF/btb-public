@@ -1,0 +1,94 @@
+---
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_container_network_deprecated_names:
+  - _container_firewall_driver
+  - _container_network_conf_dir
+  - _container_network_conf_file
+  - _container_network_firewalld_services
+  - _container_network_forbidden_ports
+  - _container_network_host_ports
+  - _container_network_host_services
+  - _container_network_published_ports
+  - _container_network_reserved_host_ports
+  - _container_network_zone
+
+# Firewall and container network policy for genesis.
+# Another environment overrides these lists. It does not edit the tasks.
+#
+# Host-network containers are filtered only by firewalld. Published ports
+# are filtered by firewalld when podman uses firewall_driver=firewalld.
+# A raw DNAT rule accepts traffic before the zone policy. extra_roles records
+# that hole. This role closes it.
+#
+# extra_roles owns host httpd.
+# Do not publish 8008, 8080, or 8081. Host httpd listens on 8080.
+# Do not open 3306. MariaDB listens on the host loopback.
+
+_ocp_infra_container_network_zone: "{{ _container_network_zone | default('public') }}"
+_ocp_infra_container_network_firewall_driver: "{{ _container_firewall_driver | default('firewalld') }}"
+_ocp_infra_container_network_conf_dir: >-
+  {{ _container_network_conf_dir | default('/etc/containers/containers.conf.d') }}
+_ocp_infra_container_network_conf_file: >-
+  {{ _container_network_conf_file | default(_ocp_infra_container_network_conf_dir ~ '/10-firewall.conf') }}
+
+# Set false when this host does not serve DNS, DHCP, TFTP, NTP, or the
+# genesis content port. The Quay role does that so a registry-only run
+# does not open the genesis services.
+_ocp_infra_container_network_host_services: "{{ _container_network_host_services | default(true) }}"
+
+_ocp_infra_container_network_firewalld_services: >-
+  {{ _container_network_firewalld_services | default(_ocp_infra_container_network_firewalld_services_default) }}
+_ocp_infra_container_network_firewalld_services_default:
+  - dns
+  - dhcp
+  - tftp
+  - ntp
+
+_ocp_infra_container_network_host_ports: >-
+  {{ _container_network_host_ports | default(_ocp_infra_container_network_host_ports_default) }}
+_ocp_infra_container_network_host_ports_default:
+  - port: "8008"
+    proto: tcp
+    owner: httpd
+    selinux_type: http_port_t
+
+# Set this list empty when this host does not run Quay.
+# Quay publishes 80:8080 and 443:8443. PostgreSQL publishes 5432:5432.
+# Valkey publishes 6379:6379. Firewalld admits those host ports.
+# Private container networks are for OpenShift.
+_ocp_infra_container_network_published_ports: >-
+  {{ _container_network_published_ports | default(_ocp_infra_container_network_published_ports_default) }}
+_ocp_infra_container_network_published_ports_default:
+  - port: "80"
+    proto: tcp
+    owner: quay
+  - port: "443"
+    proto: tcp
+    owner: quay
+  - port: "5432"
+    proto: tcp
+    owner: postgresql-quay
+  - port: "6379"
+    proto: tcp
+    owner: redis-quay
+
+# Host listeners. A container publish on one of these steals the port
+# from extra_roles httpd or the seed nginx role.
+_ocp_infra_container_network_reserved_host_ports: >-
+  {{ _container_network_reserved_host_ports | default(_ocp_infra_container_network_reserved_host_ports_default) }}
+_ocp_infra_container_network_reserved_host_ports_default:
+  - "8008"
+  - "8080"
+  - "8081"
+
+# extra_roles closed these. The role refuses to leave them open.
+_ocp_infra_container_network_forbidden_ports: >-
+  {{ _container_network_forbidden_ports | default(_ocp_infra_container_network_forbidden_ports_default) }}
+_ocp_infra_container_network_forbidden_ports_default:
+  - port: "3306"
+    proto: tcp
+    reason: MariaDB listens on the host loopback and has no public port

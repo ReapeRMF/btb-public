@@ -1,0 +1,47 @@
+- name: install httpd package
+  ansible.builtin.yum:
+   name: httpd
+   state: present
+
+- name: Install mod_ssl package
+  ansible.builtin.yum:
+   name: mod_ssl
+   state: present
+
+- name: set httpd configuration
+  ansible.builtin.lineinfile:
+   backup: true
+   path: /etc/httpd/conf/httpd.conf
+   regexp: '^Listen.*$'
+   line: 'Listen 8080'
+  notify: restart httpd
+
+# Quay publishes host 443. Stock ssl.conf listens there. Park httpd TLS on
+# 8443 before the Apache STIG role runs. That role installs mod_ssl only
+# when 443 is already taken, which it is not yet, because Quay starts later.
+- name: set httpd mod_ssl configuration
+  ansible.builtin.lineinfile:
+   backup: true
+   path: /etc/httpd/conf.d/ssl.conf
+   regexp: '^Listen.*$'
+   line: 'Listen 8443'
+  notify: restart httpd
+
+- name: enable and start httpd service
+  ansible.builtin.service:
+   name: httpd
+   enabled: true
+   state: started
+
+- name: allow HTTP on 8080 through firewall
+  ansible.posix.firewalld:
+   zone: public
+   permanent: true
+   port: 8080/tcp
+   state: enabled
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld  # yamllint disable-line rule:indentation
+    state: reloaded

@@ -1,0 +1,15 @@
+- name: Create root directory
+  ansible.builtin.file:
+    path: "{{ ocp_infra_service_component_root_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create kickstart directory
+  ansible.builtin.file:
+    path: "{{ ocp_infra_service_component_root_dir }}/ks"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"

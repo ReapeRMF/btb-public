@@ -1,0 +1,61 @@
+argument_specs:
+  main:
+    author:
+      - Dave Cushman
+    options:
+      ocp_infra_container_image_podman_authfile:
+        type: "str"
+        default: /root/.docker/config.json
+        description:
+          - "Full path to credentials file for registries requiring authentication."
+      ocp_infra_container_image_images:
+        type: "list"
+        elements: "dict"
+        default:
+          - name: quay
+            image: registry.redhat.io/quay/quay-rhel9:v3.17.0
+            pull: true
+            save: false
+            load: false
+            storage_dir: /var/ocp/html/pub/images/quay
+          - name: postgresql-quay
+            image: registry.redhat.io/rhel9/postgresql-15
+            pull: true
+            save: false
+            load: false
+            storage_dir: /var/ocp/html/pub/images/rhel9
+          - name: redis-quay
+            image: registry.redhat.io/rhel9/redis-6:latest
+            pull: true
+            save: false
+            load: false
+            storage_dir: /var/ocp/html/pub/images/rhel9
+        description:
+          - "List of container images to act upon.  Actions include pull, save, and load."
+        options:
+          name:
+            type: "str"
+            required: true
+            description:
+              - "Common name of the container image.  When the O(save) or O(load) option is true, this value is used as the filename, with a .tar file extension automatically added."  # yamllint disable-line rule:line-length
+          image:
+            type: "str"
+            required: true
+            description:
+              - "Name of the container image.  Can include the full registry URI and path (when pulling).  For registries requiring authentication, relies on the O(ocp_infra_container_image_podman_authfile) option."  # yamllint disable-line rule:line-length
+          pull:
+            type: "bool"
+            description:
+              - "If true, the container image is pulled from a registry."
+          save:
+            type: "bool"
+            description:
+              - "If true, the container image is saved to local drive/media.  Images must first be pulled or loaded before being saved."  # yamllint disable-line rule:line-length
+          load:
+            type: "bool"
+            description:
+              - "If true, the container image is loaded from local drive/media.  Since images are either pulled or loaded, not both simultaneously, this value should be the opposite value of the O(pull) boolean."  # yamllint disable-line rule:line-length
+          storage_dir:
+            type: "str"
+            description:
+              - "Path to image location on local drive/media when O(save) or O(load) is true."

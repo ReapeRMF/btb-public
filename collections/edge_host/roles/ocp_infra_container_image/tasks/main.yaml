@@ -1,0 +1,5 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Process container images
+  import_tasks: container-images.yaml

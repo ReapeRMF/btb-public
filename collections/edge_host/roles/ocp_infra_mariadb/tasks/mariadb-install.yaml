@@ -1,0 +1,57 @@
+- name: Install MariaDB Packages
+  ansible.builtin.package:
+    name:
+      - mariadb
+      - mariadb-server
+    state: present
+
+- name: Install PyMySQL
+  ansible.builtin.package:
+    name: python3-PyMySQL
+    state: present
+
+- name: Enable and start MariaDB service
+  ansible.builtin.service:
+    name: mariadb
+    enabled: true
+    state: started
+
+- name: Set MariaDB root password
+  ansible.mysql.mysql_user:
+    name: root
+    password: "{{ ocp_infra_mariadb_root_password }}"
+    login_unix_socket: /var/lib/mysql/mysql.sock
+    check_implicit_admin: true
+  no_log: true
+
+- name: Create .my.cnf file
+  ansible.builtin.copy:
+    dest: /root/.my.cnf
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      [client]
+      user=root
+      password={{ ocp_infra_mariadb_root_password }}
+  no_log: true
+
+- name: Remove anonymous MySQL users
+  ansible.mysql.mysql_user:
+    name: ''
+    host_all: true
+    state: absent
+    login_unix_socket: /var/lib/mysql/mysql.sock
+    check_implicit_admin: true
+
+- name: Remove the MySQL test database
+  ansible.mysql.mysql_db:
+    name: test
+    state: absent
+    login_unix_socket: /var/lib/mysql/mysql.sock
+    check_implicit_admin: true
+
+- name: Disallow remote root login
+  ansible.mysql.mysql_query:
+    query: "DELETE FROM mysql.user WHERE User='root' AND Host NOT IN ('localhost', '127.0.0.1', '::1')"
+    login_unix_socket: /var/lib/mysql/mysql.sock

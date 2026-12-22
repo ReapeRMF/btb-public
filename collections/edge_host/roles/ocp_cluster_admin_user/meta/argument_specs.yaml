@@ -1,0 +1,128 @@
+---
+argument_specs:
+  main:
+    short_description: Create an htpasswd cluster-admin user on an installed OpenShift cluster.
+    description:
+      - Waits for the API and the authentication operator, then adds an htpasswd
+        identity provider and a cluster-admin role binding for one user.
+      - Runs on a host that has oc, htpasswd and the installer's auth/kubeconfig.
+      - A second run changes nothing. kubeadmin is left in place.
+    options:
+      ocp_cluster_admin_user_enabled:
+        type: bool
+        required: false
+        default: true
+        description: false skips every task.
+      ocp_cluster_admin_user_name:
+        type: str
+        required: false
+        default: ocpadmin
+        description: User name. Letters, digits, dot, dash and underscore.
+      ocp_cluster_admin_user_ocp_install_dir:
+        type: str
+        required: false
+        default: ""
+        description:
+          - The installer's output directory (holds auth/kubeconfig and auth/kubeadmin-password).
+          - Required unless ocp_cluster_admin_user_kubeconfig is set.
+      ocp_cluster_admin_user_kubeconfig:
+        type: str
+        required: false
+        description: Admin kubeconfig. Empty derives <install dir>/auth/kubeconfig.
+      ocp_cluster_admin_user_kubeadmin_password_file:
+        type: str
+        required: false
+        description: Named in the final message as break-glass. The role never reads it.
+      ocp_cluster_admin_user_api_url:
+        type: str
+        required: false
+        default: ""
+        description: API URL for the verification login. Empty reads it from the kubeconfig.
+      ocp_cluster_admin_user_oc_path:
+        type: path
+        required: false
+        default: /usr/local/bin/oc
+        description: Absolute path of the oc client on the host.
+      ocp_cluster_admin_user_htpasswd_path:
+        type: path
+        required: false
+        default: /usr/bin/htpasswd
+        description: Absolute path of htpasswd (httpd-tools) on the host.
+      ocp_cluster_admin_user_password:
+        type: str
+        required: false
+        default: ""
+        no_log: true
+        description:
+          - The shared edge password. Empty reads it with the vault-id client.
+          - Set it only from a vault. Every task that holds it sets no_log.
+      ocp_cluster_admin_user_password_command:
+        type: str
+        required: false
+        default: /usr/local/sbin/site-vault-id
+        description: Vault-id client that prints the shared password. Use scripts/site-vault-id.sh on the builder.
+      ocp_cluster_admin_user_bcrypt_cost:
+        type: int
+        required: false
+        default: 10
+        description: bcrypt cost passed to htpasswd -C. 4 to 17.
+      ocp_cluster_admin_user_idp_replace_existing:
+        type: bool
+        required: false
+        default: false
+        description:
+          - Replace an identity provider that has the role's name but is not the role's own
+            HTPasswd provider (another type, or a provider that reads another secret).
+          - false fails with a message and changes nothing.
+      ocp_cluster_admin_user_secret_name:
+        type: str
+        required: false
+        default: htpass-secret-ocpadmin
+        description: Secret in openshift-config that holds the htpasswd file (key htpasswd).
+      ocp_cluster_admin_user_idp_name:
+        type: str
+        required: false
+        default: ocpadmin-htpasswd
+        description: Name of the identity provider entry in oauth/cluster. Other entries are never touched.
+      ocp_cluster_admin_user_clusterrolebinding_name:
+        type: str
+        required: false
+        default: ocpadmin-cluster-admin
+        description: Name of the ClusterRoleBinding that grants cluster-admin.
+      ocp_cluster_admin_user_request_timeout:
+        type: str
+        required: false
+        default: 30s
+        description: Per-call oc request timeout.
+      ocp_cluster_admin_user_wait_retries:
+        type: int
+        required: false
+        default: 40
+        description: Checks of the authentication operator before giving up.
+      ocp_cluster_admin_user_wait_delay:
+        type: int
+        required: false
+        default: 15
+        description: Seconds between those checks.
+      ocp_cluster_admin_user_login_retries:
+        type: int
+        required: false
+        default: 30
+        description: Tries of the ocpadmin login before giving up.
+      ocp_cluster_admin_user_login_delay:
+        type: int
+        required: false
+        default: 20
+        description: Seconds between login tries.
+      ocp_cluster_admin_user_login_verify_tls:
+        type: bool
+        required: false
+        default: true
+        description:
+          - Verify TLS during the login with the kubeconfig CA plus the default ingress CA.
+          - false skips verification.
+      ocp_cluster_admin_user_ca_file:
+        type: path
+        required: false
+        default: ""
+        description: CA bundle (path on the host) used instead of the derived one.

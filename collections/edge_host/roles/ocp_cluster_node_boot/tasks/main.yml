@@ -1,0 +1,100 @@
+---
+- name: Read the install state
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_node_boot_install_dir }}/{{ item }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  loop:
+    - .btb-install-complete.json
+    - .btb-agent-iso.json
+    - .btb-nodes-booted.json
+    - .btb-install-started.json
+  register: _ocp_cluster_node_boot_state
+  tags: [ocp_cluster_node_boot, node_boot]
+
+- name: Load the boot stamp
+  ansible.builtin.slurp:
+    src: "{{ ocp_cluster_node_boot_install_dir }}/.btb-nodes-booted.json"
+  register: _ocp_cluster_node_boot_old_stamp
+  when: _ocp_cluster_node_boot_state.results[2].stat.exists
+  tags: [ocp_cluster_node_boot, node_boot]
+
+# The stamp maps each node name to the agent ISO stamp sum it was booted
+# from. Only nodes with no matching entry are booted, so a renamed URL, an
+# added worker or a retry after a failed node never reboots the others.
+- name: Work out what to do
+  ansible.builtin.set_fact:
+    _ocp_cluster_node_boot_finished: >-
+      {{ _ocp_cluster_node_boot_state.results[0].stat.exists and not (ocp_cluster_node_boot_force | bool) }}
+    _ocp_cluster_node_boot_started: >-
+      {{ _ocp_cluster_node_boot_state.results[3].stat.exists and not (ocp_cluster_node_boot_force | bool) }}
+    _ocp_cluster_node_boot_iso_sum: "{{ _ocp_cluster_node_boot_state.results[1].stat.checksum | default('') }}"
+    _ocp_cluster_node_boot_booted: >-
+      {{ ((_ocp_cluster_node_boot_old_stamp.content | default('e30=') | b64decode | from_json).nodes | default({}))
+         if ((_ocp_cluster_node_boot_old_stamp.content | default('e30=') | b64decode | from_json).nodes
+             | default({})) is mapping else {} }}
+  tags: [ocp_cluster_node_boot, node_boot]
+
+- name: Work out which nodes still need a boot
+  ansible.builtin.set_fact:
+    _ocp_cluster_node_boot_pending: >-
+      {{ ocp_cluster_node_boot_nodes
+         | rejectattr('name', 'in', (ocp_cluster_node_boot_force | bool) | ternary([], _done))
+         | list }}
+  vars:
+    _done: >-
+      {{ _ocp_cluster_node_boot_booted | dict2items
+         | selectattr('value', 'equalto', _ocp_cluster_node_boot_iso_sum)
+         | map(attribute='key') | list }}
+  when: ocp_cluster_node_boot_nodes | selectattr('name', 'undefined') | list | length == 0
+  tags: [ocp_cluster_node_boot, node_boot]
+
+- name: Report a finished install
+  ansible.builtin.debug:
+    msg: >-
+      The install in {{ ocp_cluster_node_boot_install_dir }} is finished.
+      Not booting any node (ocp_cluster_install_force=true to boot anyway).
+  when:
+    - ocp_cluster_node_boot_action == 'boot'
+    - _ocp_cluster_node_boot_finished | bool
+  tags: [ocp_cluster_node_boot, node_boot]
+
+- name: Report method none
+  ansible.builtin.debug:
+    msg: ocp_cluster_node_boot_method is none. Boot the nodes from the agent ISO yourself.
+  when:
+    - ocp_cluster_node_boot_action == 'boot'
+    - not (_ocp_cluster_node_boot_finished | bool)
+    - ocp_cluster_node_boot_method == 'none'
+  tags: [ocp_cluster_node_boot, node_boot]
+
+- name: Tell the operator how to boot the nodes
+  ansible.builtin.debug:
+    msg:
+      - "Boot every node once from the agent ISO, then let the install continue:"
+      - >-
+        ISO: {{ ocp_cluster_node_boot_iso_url | default('', true)
+        or (ocp_cluster_node_boot_install_dir ~ '/agent.x86_64.iso') }}
+      - "Nodes: {{ ocp_cluster_node_boot_nodes | map(attribute='name') | join(', ') or 'see agent-config.yaml' }}"
+      - "With iLO: Remote Console > Virtual Drives > Image File CD/DVD-ROM (URL), then one-time boot from CD."
+      - "Set ocp_cluster_node_boot_method=redfish_virtual_media to have Ansible do this."
+  when:
+    - ocp_cluster_node_boot_action == 'boot'
+    - not (_ocp_cluster_node_boot_finished | bool)
+    - ocp_cluster_node_boot_method == 'manual'
+  tags: [ocp_cluster_node_boot, node_boot]
+
+- name: Boot the nodes over Redfish
+  ansible.builtin.include_tasks: redfish.yml
+  when:
+    - ocp_cluster_node_boot_action == 'boot'
+    - not (_ocp_cluster_node_boot_finished | bool)
+    - ocp_cluster_node_boot_method == 'redfish_virtual_media'
+  tags: [ocp_cluster_node_boot, node_boot]
+
+- name: Eject the ISO over Redfish
+  ansible.builtin.include_tasks: eject.yml
+  when:
+    - ocp_cluster_node_boot_action == 'eject'
+    - ocp_cluster_node_boot_method == 'redfish_virtual_media'
+  tags: [ocp_cluster_node_boot, node_boot]

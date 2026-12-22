@@ -1,0 +1,23 @@
+- name: Install YUM utilities
+  ansible.builtin.package:
+    name: yum-utils
+    state: installed
+
+- name: Install createrepo_c
+  ansible.builtin.package:
+    name: createrepo_c
+    state: installed
+
+- name: Create package staging directory
+  ansible.builtin.file:
+    path: "{{ ocp_infra_yum_sync_staging_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Sync YUM package
+  ansible.builtin.shell: "dnf download --resolve --alldeps --destdir={{ ocp_infra_yum_sync_staging_dir }} {{ ocp_infra_yum_sync_package_name }}"  # yamllint disable-line rule:line-length
+
+- name: Create repository after package download
+  ansible.builtin.shell: "createrepo_c {{ ocp_infra_yum_sync_staging_dir }}"

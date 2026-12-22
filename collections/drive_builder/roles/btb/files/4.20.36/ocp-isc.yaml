@@ -1,0 +1,100 @@
+apiVersion: mirror.openshift.io/v2alpha1
+kind: ImageSetConfiguration
+mirror:
+  platform:
+    channels:
+      - name: stable-4.20
+        minVersion: 4.20.36
+        maxVersion: 4.20.36
+    graph: true
+  operators:
+    - catalog: registry.redhat.io/redhat/redhat-operator-index:v4.20
+      packages:
+        - name: loki-operator
+          channels:
+            - name: stable-6.6
+        - name: cluster-logging
+          channels:
+            - name: stable-6.6
+        - name: cluster-observability-operator
+          channels:
+            - name: stable
+        - name: local-storage-operator
+          channels:
+            - name: stable
+        - name: rhbk-operator
+          channels:
+            - name: stable-v26.6
+        - name: cincinnati-operator
+          channels:
+            - name: v1
+        - name: compliance-operator
+          channels:
+            - name: stable
+        - name: rhacs-operator
+          channels:
+            - name: stable
+        - name: odf-operator
+          channels:
+            - name: stable-4.20
+        - name: odf-dependencies
+          channels:
+            - name: stable-4.20
+        - name: mcg-operator
+          channels:
+            - name: stable-4.20
+        - name: ocs-operator
+          channels:
+            - name: stable-4.20
+        - name: ocs-client-operator
+          channels:
+            - name: stable-4.20
+        - name: odf-csi-addons-operator
+          channels:
+            - name: stable-4.20
+        - name: odr-cluster-operator
+          channels:
+            - name: stable-4.20
+        - name: odr-hub-operator
+          channels:
+            - name: stable-4.20
+        - name: recipe
+          channels:
+            - name: stable-4.20
+        - name: rook-ceph-operator
+          channels:
+            - name: stable-4.20
+        - name: odf-external-snapshotter-operator
+          channels:
+            - name: stable-4.20
+        - name: odf-prometheus-operator
+          channels:
+            - name: stable-4.20
+        - name: cephcsi-operator
+          channels:
+            - name: stable-4.20
+        - name: advanced-cluster-management
+          channels:
+            - name: release-2.17
+        - name: multicluster-engine
+          channels:
+            - name: stable-2.17
+        - name: mta-operator
+          channels:
+            - name: stable-v8.3
+        - name: mtc-operator
+          channels:
+            - name: release-v1.8
+        - name: redhat-oadp-operator
+          channels:
+            - name: stable
+        - name: mtv-operator
+          channels:
+            - name: release-v2.12
+        - name: kubevirt-hyperconverged
+          channels:
+            - name: stable
+        - name: kubernetes-nmstate-operator
+          channels:
+            - name: stable
+    # The community operator index is not part of this imageset.

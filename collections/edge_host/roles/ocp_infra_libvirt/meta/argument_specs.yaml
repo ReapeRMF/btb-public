@@ -1,0 +1,62 @@
+argument_specs:
+  main:
+    author:
+      - Dave Cushman
+    options:
+      ocp_infra_libvirt_vms:
+        type: "list"
+        elements: "dict"
+        default:
+          - name: demo-vm
+            autostart: true
+            memory: 4096
+            vcpus: 2
+            disk_size: 100
+            network_bridge: br0
+            osinfo:
+              name: rhel9-unknown
+            pxe: true
+        description:
+          - "A list of virtual machines to create in libvirt."
+        options:
+          name:
+            type: "str"
+            default: demo-vm
+            description:
+              - "Name of the virtual machine."
+          autostart:
+            type: "bool"
+            default: true
+            description:
+              - "If true, set the virtual machine to start at host boot."
+          memory:
+            type: "int"
+            default: 4096
+            description:
+              - "Amount of RAM, in Megabytes, to assign to the virtual machine."
+          vcpus:
+            type: "int"
+            default: 2
+            description:
+              - "Number of virtual CPUs to assign to the virtual machine."
+          disk_size:
+            type: "int"
+            default: 100
+            description:
+              - "Size of the virtual disk, in Gigabytes, to assign to the virtual machine."
+          network_bridge:
+            type: "str"
+            default: br0
+            description:
+              - "Network bridge device to attach to the virtual machine."
+          osinfo:
+            type: "dict"
+            default:
+              name: rhel9-unknown
+            description:
+              - "Guest operating system information."
+          pxe:
+            type: "bool"
+            default: true
+            description:
+              - "If true, enable the PXE boot option in the virtual machine."

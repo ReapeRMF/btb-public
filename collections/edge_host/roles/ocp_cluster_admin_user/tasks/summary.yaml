@@ -1,0 +1,27 @@
+- name: Read the console URL
+  ansible.builtin.command:
+    argv: "{{ _ocp_cluster_admin_user_oc + ['whoami', '--show-console'] }}"
+  register: _ocp_cluster_admin_user_console
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Keep the console URL as a fact
+  ansible.builtin.set_fact:
+    ocp_cluster_admin_user_console_url: >-
+      {{ (_ocp_cluster_admin_user_console.stdout | trim)
+         if _ocp_cluster_admin_user_console.rc == 0 and (_ocp_cluster_admin_user_console.stdout | trim) | length > 0
+         else 'not available yet (run: oc whoami --show-console)' }}
+
+# The password is never printed here, only where it comes from.
+- name: Show how to sign in
+  ansible.builtin.debug:
+    msg:
+      - "OpenShift console: {{ ocp_cluster_admin_user_console_url }}"
+      - "Username: {{ ocp_cluster_admin_user_name }} (cluster-admin)"
+      - "Password: the shared edge password (the one typed at install time). It is not shown here."
+      - "The kubeadmin user was kept as the break-glass login."
+      - >-
+        Break-glass kubeadmin password file:
+        {{ ocp_cluster_admin_user_kubeadmin_password_file | default('', true) or 'not set' }}
+      - "Break-glass kubeconfig: {{ ocp_cluster_admin_user_kubeconfig }}"

@@ -1,0 +1,56 @@
+additionalTrustBundlePolicy: Proxyonly
+apiVersion: v1
+baseDomain: {{ ocp_cluster_pre_install_site_domain_name }}
+fips: true
+imageDigestSources:
+  - mirrors:
+    - {{ ocp_cluster_pre_install_edge_mirror_registry_fqdn }}/ocp/openshift/release
+    source: quay.io/openshift-release-dev/ocp-v4.0-art-dev
+  - mirrors:
+    - {{ ocp_cluster_pre_install_edge_mirror_registry_fqdn }}/ocp/openshift/release-images
+    source: quay.io/openshift-release-dev/ocp-release
+compute:
+- architecture: amd64
+  hyperthreading: Enabled
+  name: worker
+  replicas: {{ ocp_cluster_pre_install_ocp_worker_replica_count }}
+controlPlane:
+  architecture: amd64
+  hyperthreading: Enabled
+  name: master
+  replicas: {{ ocp_cluster_pre_install_ocp_master_replica_count }}
+metadata:
+  creationTimestamp: null
+  name: {{ ocp_cluster_pre_install_ocp_cluster_name }}
+networking:
+  clusterNetwork:
+  - cidr: 10.128.0.0/14
+    hostPrefix: 23
+  machineNetwork:
+  - cidr: {{ ocp_cluster_pre_install_site_network_cidr }}
+  networkType: OVNKubernetes
+  serviceNetwork:
+  - 172.30.0.0/16
+{% if ocp_cluster_pre_install_agent_platform | default('baremetal') == 'none' %}
+platform:
+  none: {}
+{% else %}
+platform:
+  baremetal:
+    apiVIPs:
+{% for vip in ocp_cluster_pre_install_ocp_api_vips | default([ocp_cluster_pre_install_ocp_api_vip]) %}
+    - {{ vip }}
+{% endfor %}
+    ingressVIPs:
+{% for vip in ocp_cluster_pre_install_ocp_ingress_vips | default([ocp_cluster_pre_install_ocp_apps_vip]) %}
+    - {{ vip }}
+{% endfor %}
+{% endif %}
+publish: External
+pullSecret: '{{ ocp_cluster_pre_install_pull_secret_contents }}'
+sshKey: |
+  {{ ocp_cluster_pre_install_ssh_key_contents }}
+{% if ocp_cluster_pre_install_ca_cert_contents | default('') | trim | length > 0 %}
+additionalTrustBundle: |
+{{ ocp_cluster_pre_install_ca_cert_contents | indent(2, true) }}
+{% endif %}

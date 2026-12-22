@@ -1,0 +1,129 @@
+- name: Check the container runtime
+  when: tftp_apply_runtime | bool
+  block:
+    - name: Require podman on the host
+      ansible.builtin.stat:
+        path: /usr/bin/podman
+      register: tftp_podman_bin
+
+    - name: Stop when podman is missing
+      ansible.builtin.assert:
+        that:
+          - tftp_podman_bin.stat.exists
+        fail_msg: >-
+          podman is not installed. The TFTP container is started with podman.
+
+    - name: Verify the TFTP image is loaded
+      ansible.builtin.command:
+        argv: "{{ tftp_podman_cmd + ['image', 'exists', tftp_image] }}"
+      register: tftp_image_check
+      changed_when: false
+      failed_when: false
+
+    - name: Require the TFTP image before enabling its service
+      ansible.builtin.assert:
+        that:
+          - tftp_image_check.rc == 0
+        fail_msg: >-
+          {{ tftp_image }} is not loaded. Build the Builder writes this image
+          onto the install drive. Load that archive before this role runs.
+
+    - name: Read the TFTP image user and volumes
+      ansible.builtin.command:
+        argv: "{{ tftp_podman_cmd + ['image', 'inspect', tftp_image, '--format', '{{json .Config.User}} {{json .Config.Volumes}}'] }}"  # yamllint disable-line rule:line-length
+      register: tftp_image_meta
+      changed_when: false
+
+    - name: Require the TFTP image to declare no user and no volume
+      ansible.builtin.assert:
+        that:
+          - tftp_image_meta.stdout == '"" null'
+        fail_msg: >-
+          {{ tftp_image }} must not declare a USER or a VOLUME.
+          The role owns the host directory.
+      when: not ansible_check_mode
+
+    - name: Check for a host tftp socket
+      ansible.builtin.stat:
+        path: /usr/lib/systemd/system/tftp.socket
+      register: tftp_socket_unit
+
+    - name: Stop the host tftp socket
+      ansible.builtin.systemd_service:
+        name: tftp.socket
+        state: stopped
+        enabled: false
+      when: tftp_socket_unit.stat.exists
+
+- name: Create the TFTP root
+  ansible.builtin.file:
+    path: "{{ tftp_root }}"
+    state: directory
+    owner: "{{ (tftp_apply_runtime | bool) | ternary('root', omit) }}"
+    group: "{{ (tftp_apply_runtime | bool) | ternary('root', omit) }}"
+    mode: "0755"
+
+- name: Check the TFTP root permissions
+  ansible.builtin.stat:
+    path: "{{ tftp_root }}"
+  register: tftp_root_stat
+  when: tftp_apply_runtime | bool
+
+- name: Require the TFTP root mode
+  ansible.builtin.assert:
+    that:
+      - tftp_root_stat.stat.mode == "0755"
+      - tftp_root_stat.stat.pw_name == "root"
+    fail_msg: "{{ tftp_root }} must be mode 0755 and owned by root."
+  when: tftp_apply_runtime | bool
+
+- name: Deploy the TFTP container service
+  ansible.builtin.template:
+    src: tftp.service.j2
+    dest: "{{ tftp_unit_path }}"
+    owner: "{{ (tftp_apply_runtime | bool) | ternary('root', omit) }}"
+    group: "{{ (tftp_apply_runtime | bool) | ternary('root', omit) }}"
+    mode: "0644"
+  notify: restart tftp
+
+- name: Stat the TFTP unit
+  ansible.builtin.stat:
+    path: "{{ tftp_unit_path }}"
+  register: tftp_unit_stat
+
+- name: Read the TFTP unit
+  ansible.builtin.slurp:
+    src: "{{ tftp_unit_path }}"
+  register: tftp_unit_text
+  when: not ansible_check_mode or tftp_unit_stat.stat.exists
+
+- name: Require label=disable on the TFTP volume
+  ansible.builtin.assert:
+    that:
+      - "'--security-opt label=disable' in tftp_unit_body"
+      - "('--volume ' ~ tftp_root ~ ':' ~ tftp_root ~ ':ro') in tftp_unit_body"
+      - "':Z' not in tftp_unit_body"
+      - "('--address ' ~ tftp_listen_address) in tftp_unit_body"
+    fail_msg: >-
+      TFTP must mount its host directory read-only with label=disable
+      and listen on {{ tftp_listen_address }}.
+  vars:
+    tftp_unit_body: "{{ tftp_unit_text.content | b64decode }}"
+  when: not ansible_check_mode or tftp_unit_stat.stat.exists
+
+- name: Allow TFTP through the firewall
+  ansible.posix.firewalld:
+    zone: public
+    permanent: true
+    service: tftp
+    state: enabled
+  register: tftp_firewall
+  notify: restart firewalld
+  when: tftp_apply_runtime | bool
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: reloaded
+  changed_when: tftp_firewall is changed
+  when: tftp_apply_runtime | bool

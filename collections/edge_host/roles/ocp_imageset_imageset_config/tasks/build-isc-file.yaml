@@ -1,0 +1,13 @@
+- name: Create image set configuration directory
+  ansible.builtin.file:
+    path: "{{ ocp_imageset_imageset_config_oc_mirror_workspace_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Create image set configuration file
+  ansible.builtin.template:
+   src: ocp-isc.yaml.j2  # yamllint disable-line rule:indentation
+   dest: "{{ ocp_imageset_imageset_config_oc_mirror_workspace_dir }}/ocp-isc.yaml"
+   owner: root
+   group: root
+   mode: "0640"

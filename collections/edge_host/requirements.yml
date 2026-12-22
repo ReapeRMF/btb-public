@@ -1,0 +1,22 @@
+---
+# Versions here equal the matching host_collections entries in
+# pins/catalog.yml, the only collection pin list. A test checks that.
+collections:
+  - name: ansible.posix
+    version: "1.5.4"
+  - name: community.general
+    # ilo_pxe_prep's runtime floor is 7.5.0 (the SetSecureBoot release).
+    # The role writes Secure Boot with uri because 8.3.0 SetSecureBoot
+    # skips a matching active value. boot_override_mode dates to 3.5.0.
+    # 8.3.0 already covers that. Do not bump the pin for this role.
+    version: "8.3.0"
+  - name: kubernetes.core
+    version: "2.4.2"
+  # 1.20.2 requires Ansible >=2.8, so it loads on 2.14 and 2.16.
+  # The drive stage already pins this version in pins/catalog.yml.
+  - name: containers.podman
+    version: "1.20.2"
+  # 2.26.9 requires Ansible >=2.9.10 and loads on ansible-core 2.14.
+  # Newer community.crypto releases do not. 2.16 still runs this pin.
+  - name: community.crypto
+    version: "2.26.9"

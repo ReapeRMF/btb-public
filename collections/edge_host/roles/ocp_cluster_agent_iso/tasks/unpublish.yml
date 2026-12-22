@@ -1,0 +1,8 @@
+---
+# Remove the published ISO once the install is done, so it is no longer
+# served. Entry point: include_role with tasks_from: unpublish.
+- name: Remove the published agent ISO
+  ansible.builtin.file:
+    path: "{{ ocp_cluster_agent_iso_publish_dir }}/{{ ocp_cluster_agent_iso_iso_filename }}"
+    state: absent
+  tags: [ocp_cluster_agent_iso, iso]

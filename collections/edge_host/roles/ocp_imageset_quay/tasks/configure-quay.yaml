@@ -1,0 +1,32 @@
+- name: Create First Quay User
+  # Index 0 of the user array is always considered the first Quay user
+  infra.quay_configuration.quay_first_user:
+    quay_host: "{{ ocp_imageset_quay_preferred_url_scheme }}://{{ ocp_imageset_quay_server_fqdn }}"
+    validate_certs: "{{ ocp_imageset_quay_validate_cert }}"
+    username: "{{ ocp_imageset_quay_users[0].username }}"
+    email: "{{ ocp_imageset_quay_users[0].email }}"
+    password: "{{ ocp_imageset_quay_users[0].password }}"
+  ignore_errors: true
+  no_log: true
+
+- name: Create Additional Quay User(s)
+  # Loop through all users in the array, less the first one
+  infra.quay_configuration.quay_user:
+    quay_host: "{{ ocp_imageset_quay_preferred_url_scheme }}://{{ ocp_imageset_quay_server_fqdn }}"
+    validate_certs: "{{ ocp_imageset_quay_validate_cert }}"
+    quay_username: "{{ ocp_imageset_quay_users[0].username }}"
+    quay_password: "{{ ocp_imageset_quay_users[0].password }}"
+    username: "{{ item.username }}"
+    password: "{{ item.password }}"
+    email: "{{ item.email }}"
+  loop: "{{ ocp_imageset_quay_users }}"
+  loop_control:
+    index_var: quay_user_index
+  when: quay_user_index != 0
+  no_log: true
+
+- name: Create the Quay Organization(s)
+  ansible.builtin.include_tasks: add-quay-orgs.yaml
+  loop: "{{ ocp_imageset_quay_orgs }}"
+  loop_control:
+    loop_var: quay_orgs_array

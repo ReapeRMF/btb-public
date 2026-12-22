@@ -1,0 +1,10 @@
+---
+# Places the Ansible tree on the stage. Does not build RPMs.
+# Not run by site.yml.
+- name: Stage the Ansible tree
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: btb
+      vars:
+        btb_action: build_rpms

@@ -1,0 +1,134 @@
+# Paths are inside the BIND container.
+# /var/named/chroot/etc is mounted at /etc/named.
+# /var/named/chroot/var/named is mounted at /var/named.
+# /var/named/chroot/var/log/named is mounted at /var/log/named.
+include "/etc/named/{{ _ocp_infra_dns_tsig_key_filename }}";
+
+acl trusted_query {
+{% for network in _ocp_infra_dns_allow_query %}
+  {{ network }};
+{% endfor %}
+{% for network in _ocp_infra_dns_mgmt_query %}
+{% if network not in _ocp_infra_dns_allow_query %}
+  {{ network }};
+{% endif %}
+{% endfor %}
+};
+
+logging {
+
+  channel local_audit_file {
+	  file "{{ _ocp_infra_dns_local_audit_file_name }}" versions {{ _ocp_infra_dns_local_audit_file_versions }} size {{ _ocp_infra_dns_local_audit_file_size }};
+		severity info;
+		print-time yes;
+		print-severity yes;
+		print-category yes;
+	};
+
+  channel local_security_file {
+	  file "{{ _ocp_infra_dns_local_security_file_name }}" versions {{ _ocp_infra_dns_local_security_file_versions }} size {{ _ocp_infra_dns_local_security_file_size }};
+		severity info;
+		print-time yes;
+		print-severity yes;
+		print-category yes;
+	};
+
+  category default {
+	  local_audit_file;
+	};
+
+	category config {
+	  local_audit_file;
+	};
+
+	category general {
+	  local_audit_file;
+	};
+
+	category security {
+	  local_security_file;
+	};
+
+	category dnssec {
+	  local_security_file;
+	};
+
+	category xfer-in {
+	  local_security_file;
+	};
+
+	category xfer-out {
+	  local_security_file;
+	};
+
+	category update {
+	  local_audit_file;
+	};
+
+	category update-security {
+	  local_security_file;
+	};
+
+	category network {
+	  local_audit_file;
+	};
+
+};
+
+options {
+ directory "/var/named";
+ listen-on port 53 {
+  {{ _ocp_infra_dns_server_ip }};
+{% if _ocp_infra_dns_server_ip != '127.0.0.1' %}
+  127.0.0.1;
+{% endif %}
+ };
+ listen-on-v6 { none; };
+ allow-query { trusted_query; };
+ #recursion no;
+ #allow-recursion { none; };
+ answer-cookie yes;
+ allow-transfer { none; };
+ transfers-out 10;
+ update-quota 150;
+ qname-minimization strict;
+ #dnssec-enable no;
+ #dnssec-validation no;
+
+ forwarders {
+{% for forwarder in _ocp_infra_dns_forwarders %}
+  {{ forwarder }};
+{% endfor %}
+ };
+};
+
+{% if _ocp_infra_dns_domain | length > 0 %}
+zone "{{ _ocp_infra_dns_domain }}" IN {
+ type master;
+ file "db.{{ _ocp_infra_dns_domain }}";
+ allow-update { key "{{ _ocp_infra_dns_tsig_key_name }}"; };
+};
+{% endif %}
+{% if _ocp_infra_dns_reverse_zone | length > 0 %}
+zone "{{ _ocp_infra_dns_reverse_zone }}" IN {
+ type master;
+ file "db.{{ _ocp_infra_dns_reverse_zone }}";
+ allow-update { key "{{ _ocp_infra_dns_tsig_key_name }}"; };
+};
+{% endif %}
+{% if _ocp_infra_dns_loopback_zone | bool %}
+zone "0.0.127.in-addr.arpa" IN {
+ type master;
+ file "db.127.0.0";
+ allow-update { key "{{ _ocp_infra_dns_tsig_key_name }}"; };
+};
+{% endif %}
+{% for zone in _dns_rendered_zones %}
+{% if zone.name != _ocp_infra_dns_domain and zone.name != _ocp_infra_dns_reverse_zone and not (_ocp_infra_dns_loopback_zone | bool and zone.name == '0.0.127.in-addr.arpa') %}
+zone "{{ zone.name }}" IN {
+ type {{ zone.type }};
+ file "{{ zone.file }}";
+ allow-update { key "{{ _ocp_infra_dns_tsig_key_name }}"; };
+};
+{% endif %}
+{% endfor %}

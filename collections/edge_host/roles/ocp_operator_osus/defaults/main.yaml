@@ -1,0 +1,31 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_operator_osus_site_domain_name: "{{ osus_site_domain_name | default('example.internal') }}"
+ocp_operator_osus_edge_mirror_registry_fqdn: >-
+  {{ osus_edge_mirror_registry_fqdn | default('edge.' ~ ocp_operator_osus_site_domain_name) }}
+
+ocp_operator_osus_operator_name: "{{ osus_operator_name | default('cincinnati-operator') }}"
+ocp_operator_osus_olm_package_name: "{{ osus_olm_package_name | default('cincinnati-operator') }}"
+ocp_operator_osus_namespace: "{{ osus_namespace | default('openshift-update-service') }}"
+ocp_operator_osus_ocp_graph_data_image_url: >-
+  {{ osus_ocp_graph_data_image_url
+     | default(ocp_operator_osus_edge_mirror_registry_fqdn ~ '/ocp/openshift/graph-image:latest') }}
+ocp_operator_osus_ocp_releases_url: >-
+  {{ osus_ocp_releases_url
+     | default(ocp_operator_osus_edge_mirror_registry_fqdn ~ '/ocp/openshift/release-images') }}
+ocp_operator_osus_update_service_name: "{{ osus_update_service_name | default('edge-registry') }}"
+# configure-osus.yaml reads these two. The play sets them; there is no
+# default (same as before the rename).
+ocp_operator_osus_graph_data_image_url: "{{ osus_graph_data_image_url }}"
+ocp_operator_osus_releases_url: "{{ osus_releases_url }}"
+
+ocp_operator_osus_ocp_install_dir: "{{ osus_ocp_install_dir | default('/var/ocp/metal/4.20.36/install') }}"
+ocp_operator_osus_ocp_imageset_resources_dir: >-
+  {{ osus_ocp_imageset_resources_dir | default('/var/ocp/working-dir/cluster-resources') }}
+ocp_operator_osus_oc_validate_cert: "{{ osus_oc_validate_cert | default(false) }}"
+ocp_operator_osus_kubeconfig_filename: >-
+  {{ osus_kubeconfig_filename | default(ocp_operator_osus_ocp_install_dir ~ '/auth/kubeconfig') }}
+
+ocp_operator_osus_registry_ssl_cert_filename: >-
+  {{ osus_registry_ssl_cert_filename | default('/etc/pki/ca-trust/source/anchors/ca-cert.pem') }}

@@ -1,0 +1,157 @@
+---
+# Wait for the install. See README.md for the resume rules.
+
+- name: Read the install state
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_install_wait_install_dir }}/{{ item }}"
+    get_checksum: false
+  loop:
+    - .btb-install-complete.json
+    - auth/kubeconfig
+  register: _ocp_cluster_install_wait_state
+  tags: [ocp_cluster_install_wait, install_wait]
+
+- name: Note whether the install is already done
+  ansible.builtin.set_fact:
+    _ocp_cluster_install_wait_finished: >-
+      {{ _ocp_cluster_install_wait_state.results[0].stat.exists
+         and _ocp_cluster_install_wait_state.results[1].stat.exists
+         and not (ocp_cluster_install_wait_force | bool) }}
+    _ocp_cluster_install_wait_done: false
+    _ocp_cluster_install_wait_last: {}
+  tags: [ocp_cluster_install_wait, install_wait]
+
+- name: Report a finished install
+  ansible.builtin.debug:
+    msg: >-
+      {{ ocp_cluster_install_wait_install_dir }}/.btb-install-complete.json
+      says the install finished. Not waiting again
+      (ocp_cluster_install_force=true to wait anyway).
+  when: _ocp_cluster_install_wait_finished | bool
+  tags: [ocp_cluster_install_wait, install_wait]
+
+- name: Wait for the install
+  when: not (_ocp_cluster_install_wait_finished | bool)
+  tags: [ocp_cluster_install_wait, install_wait]
+  block:
+    - name: Require the installer binary
+      ansible.builtin.stat:
+        path: "{{ ocp_cluster_install_wait_installer_bin }}"
+      register: _ocp_cluster_install_wait_bin
+
+    - name: Stop when the installer binary is missing
+      ansible.builtin.assert:
+        that:
+          - _ocp_cluster_install_wait_bin.stat.exists
+          - _ocp_cluster_install_wait_bin.stat.executable | default(false)
+        fail_msg: >-
+          {{ ocp_cluster_install_wait_installer_bin }} is missing or not
+          executable. Use the binary the agent ISO was built with.
+
+    # Hard dependencies (meta/main.yml): the installer state written by
+    # agent create image, and flock and timeout on the host. Read-only, so
+    # they run in --check too.
+    - name: Require the installer state
+      ansible.builtin.stat:
+        path: "{{ ocp_cluster_install_wait_install_dir }}/.openshift_install_state.json"
+        get_checksum: false
+      register: _ocp_cluster_install_wait_installer_state
+
+    - name: Stop when the installer state is missing
+      ansible.builtin.assert:
+        that:
+          - _ocp_cluster_install_wait_installer_state.stat.exists
+        fail_msg: >-
+          {{ ocp_cluster_install_wait_install_dir }}/.openshift_install_state.json
+          is missing, so there is no install to wait for. Check
+          ocp_cluster_install_wait_install_dir, and build the agent ISO there
+          first (ocp_cluster_agent_iso, or agent create image by hand).
+        quiet: true
+
+    - name: Look for flock and timeout
+      ansible.builtin.command:
+        argv: [sh, -c, 'command -v "$1"', sh, "{{ item }}"]
+      loop: [flock, timeout]
+      register: _ocp_cluster_install_wait_tools
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Stop when flock or timeout is missing
+      ansible.builtin.assert:
+        that:
+          - _ocp_cluster_install_wait_tools.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+        fail_msg: >-
+          {{ _ocp_cluster_install_wait_tools.results | rejectattr('rc', 'equalto', 0)
+             | map(attribute='item') | join(' and ') }} not found on the host.
+          Install util-linux (flock) and coreutils (timeout) from the local
+          BaseOS mirror.
+        quiet: true
+
+    - name: Report the wait --check would run
+      ansible.builtin.debug:
+        msg: >-
+          Would run openshift-install agent wait-for bootstrap-complete and
+          install-complete in {{ ocp_cluster_install_wait_install_dir }}
+          (up to {{ ocp_cluster_install_wait_timeout_minutes }} minutes).
+      when: ansible_check_mode
+
+    - name: Set the outer deadline
+      ansible.builtin.set_fact:
+        _ocp_cluster_install_wait_deadline: >-
+          {{ (now(utc=true).timestamp() + (ocp_cluster_install_wait_timeout_minutes | float) * 60) | int }}
+      when: not ansible_check_mode
+
+    # Before the first wait-for: from here on the nodes are installing, so
+    # ocp_cluster_agent_iso refuses a rebuild and ocp_cluster_node_boot a
+    # reboot. Content is the agent ISO stamp checksum, no times, so a
+    # re-run writes the same bytes. It stays when the wait fails.
+    - name: Read the agent ISO stamp
+      ansible.builtin.stat:
+        path: "{{ ocp_cluster_install_wait_install_dir }}/.btb-agent-iso.json"
+        get_checksum: true
+        checksum_algorithm: sha256
+      register: _ocp_cluster_install_wait_iso_stamp
+      when: not ansible_check_mode
+
+    - name: Write the install-started marker
+      ansible.builtin.copy:
+        content: "{{ _marker | to_nice_json }}\n"
+        dest: "{{ ocp_cluster_install_wait_install_dir }}/.btb-install-started.json"
+        mode: "0644"
+      vars:
+        _marker:
+          agent_iso_stamp: "{{ _ocp_cluster_install_wait_iso_stamp.stat.checksum | default('') }}"
+      when: not ansible_check_mode
+
+    - name: Attach to the install
+      ansible.builtin.include_tasks: attempt.yml
+      loop: "{{ range(1 + (ocp_cluster_install_wait_resume_count | int)) | list }}"
+      loop_control:
+        loop_var: _ocp_cluster_install_wait_attempt
+      when: not ansible_check_mode
+
+    - name: Stop when the install did not finish
+      ansible.builtin.fail:
+        msg: >-
+          The install did not finish after
+          {{ 1 + (ocp_cluster_install_wait_resume_count | int) }} attempt(s)
+          within {{ ocp_cluster_install_wait_timeout_minutes }} minutes.
+          Last step: {{ _ocp_cluster_install_wait_last.step | default('none') }},
+          exit {{ _ocp_cluster_install_wait_last.rc | default('n/a') }}
+          (124 means the time limit was reached).
+          {{ _ocp_cluster_install_wait_last.tail | default('') }}
+          Re-run this role to keep waiting; it does not rebuild the ISO or
+          reboot nodes. See .openshift_install.log in the install dir.
+      when:
+        - not ansible_check_mode
+        - not (_ocp_cluster_install_wait_done | bool)
+
+    - name: Finish the install
+      ansible.builtin.include_tasks: finish.yml
+      when: not ansible_check_mode
+
+- name: Report the cluster
+  ansible.builtin.include_tasks: facts.yml
+  when: not ansible_check_mode or (_ocp_cluster_install_wait_finished | bool)
+  tags: [ocp_cluster_install_wait, install_wait]

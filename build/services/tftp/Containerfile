@@ -1,0 +1,17 @@
+# TFTP. Build with build/services/seed_build-services.sh.
+# The image holds tftp-server. The image is not started during the build.
+# Pinned to the digest in manifest/image-digests.txt.
+# in.tftpd stays root so it can bind port 69.
+FROM quay.io/centos/centos:stream9@sha256:99a7748660352b7d87e5689805ddafa6209d6019d0c5b642b5354656dff02be3
+
+# versions.yml leaves tftp-server unpinned until a reposync records an NVR.
+# hadolint ignore=DL3041
+RUN dnf install -y tftp-server \
+    && dnf clean all \
+    && test -x /usr/sbin/in.tftpd
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh
+
+EXPOSE 69/udp
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

@@ -1,0 +1,430 @@
+#!/bin/bash
+# Run Build the Builder from this repo. Paths come from the script
+# location, then from ANSIBLE_SRC and AIRGAP_UI_SRC when set.
+# A registry.redhat.io login is temporary. It is merged with the kept
+# pull secret for this process and deleted on exit. The login is not
+# written into secrets/pull-secret.json. When that file has no
+# registry.redhat.io entry, the login is skipped if every Red Hat image
+# is already staged and verified (scripts/rh_images_preflight.py).
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")" && pwd)
+export ANSIBLE_CONFIG="${ANSIBLE_CONFIG:-${root}/ansible.cfg}"
+
+# Ansible temporary files go to a directory per user under cache/, on the
+# same disk as the downloads. A fixed /tmp/btb-ansible became root-owned
+# (mode 0700) after one run as root, and later runs as the operator then
+# failed. /tmp can also be a small tmpfs, and get_url stages each download
+# in remote_tmp. ANSIBLE_LOCAL_TMP and ANSIBLE_REMOTE_TMP win when set.
+btb_tmp="${root}/cache/ansible-tmp/$(id -un)"
+export ANSIBLE_LOCAL_TMP="${ANSIBLE_LOCAL_TMP:-${btb_tmp}}"
+export ANSIBLE_REMOTE_TMP="${ANSIBLE_REMOTE_TMP:-${btb_tmp}}"
+
+if [ -z "${ANSIBLE_SRC:-}" ] && [ -d "${root}/../git-repos/ansible/roles" ]; then
+    ANSIBLE_SRC=$(cd "${root}/../git-repos/ansible" && pwd)
+fi
+if [ -z "${AIRGAP_UI_SRC:-}" ] && [ -d "${root}/../airgap-ui" ]; then
+    AIRGAP_UI_SRC=$(cd "${root}/../airgap-ui" && pwd)
+fi
+export ANSIBLE_SRC AIRGAP_UI_SRC
+
+# Where the site lives: BTB_SITE_DIR, else legacy in-repo site files, else
+# site-example. scripts/site-dir.sh holds the rules. An invalid
+# BTB_SITE_DIR stops here, before anything runs.
+# shellcheck source=scripts/site-dir.sh
+source "${root}/scripts/site-dir.sh"
+btb_resolve_site_dir "$root" || exit 1
+
+# Builder plays live in collections/drive_builder/playbooks. The short name
+# playbooks/<file> still selects that tree. Host plays live in
+# collections/edge_host and are not on this roles path.
+resolve_arg() {
+    case "$1" in
+        playbooks/*.yml|playbooks/*.yaml)
+            if [ -f "$root/collections/drive_builder/$1" ]; then
+                printf '%s\n' "collections/drive_builder/$1"
+                return
+            fi
+            ;;
+    esac
+    printf '%s\n' "$1"
+}
+
+refresh=0
+skip_login=0
+fetch_online=0
+inspect=0
+needs_fetch=0
+needs_vault=0
+has_inventory=0
+inventory_flag_next=0
+inventory_paths=()
+args=()
+for arg in "$@"; do
+    if [ "$inventory_flag_next" -eq 1 ]; then
+        inventory_flag_next=0
+        has_inventory=1
+        inventory_paths+=("$arg")
+        args+=("$arg")
+        continue
+    fi
+    case "$arg" in
+        -i|--inventory)
+            has_inventory=1
+            inventory_flag_next=1
+            args+=("$arg")
+            ;;
+        --inventory=*)
+            has_inventory=1
+            inventory_paths+=("${arg#*=}")
+            args+=("$arg")
+            ;;
+        -i*)
+            has_inventory=1
+            inventory_paths+=("${arg#-i}")
+            args+=("$arg")
+            ;;
+        --refresh-pull-secret)
+            refresh=1
+            ;;
+        --fetch-pull-secret)
+            fetch_online=1
+            ;;
+        *_pull_secret_online_fetch_enabled=true|*_pull_secret_online_fetch_enabled=True)
+            fetch_online=1
+            args+=("$(resolve_arg "$arg")")
+            ;;
+        --syntax-check|--list-tasks|--list-hosts|--list-tags|--list-plays)
+            inspect=1
+            args+=("$arg")
+            ;;
+        playbooks/fetch.yml|*/playbooks/fetch.yml|fetch.yml)
+            needs_fetch=1
+            needs_vault=1
+            args+=("$(resolve_arg "$arg")")
+            ;;
+        # These plays vault the drive copy of the pull secret
+        # (tasks/resolve_auth.yml), so they need the shared password.
+        playbooks/build_images.yml|*/playbooks/build_images.yml|build_images.yml|\
+        playbooks/assemble_drive.yml|*/playbooks/assemble_drive.yml|assemble_drive.yml)
+            needs_vault=1
+            args+=("$(resolve_arg "$arg")")
+            ;;
+        *)
+            args+=("$(resolve_arg "$arg")")
+            ;;
+    esac
+done
+
+if [ "$has_inventory" -eq 0 ]; then
+    if [ -n "${BTB_INVENTORY:-}" ]; then
+        args+=(-i "$BTB_INVENTORY")
+        inventory_paths+=("$BTB_INVENTORY")
+    elif [ "$BTB_SITE_SOURCE" = "env" ]; then
+        if [ ! -f "$BTB_SITE_INVENTORY" ]; then
+            echo "No inventory was given, and BTB_SITE_DIR has no inventory/hosts.yml." >&2
+            echo "Add $BTB_SITE_INVENTORY, or pass -i PATH or set BTB_INVENTORY." >&2
+            exit 1
+        fi
+        args+=(-i "$BTB_SITE_INVENTORY")
+        inventory_paths+=("$BTB_SITE_INVENTORY")
+    elif [ "$BTB_SITE_SOURCE" = "example" ]; then
+        # No site files anywhere: the example site inventory is the default.
+        args+=(-i "$BTB_SITE_INVENTORY")
+        inventory_paths+=("$BTB_SITE_INVENTORY")
+    else
+        # Legacy in-repo site files: keep the old rule, an inventory is required.
+        echo "No inventory was given." >&2
+        echo "Pass -i PATH or set BTB_INVENTORY." >&2
+        echo "The in-repo fake example is site-example/inventory/hosts.yml (TEST-NET-1 192.0.2.0/24, VLAN 1)." >&2
+        echo "A real site inventory lives outside the repo." >&2
+        exit 1
+    fi
+fi
+
+example_hosts=$(realpath -m "${root}/site-example/inventory/hosts.yml")
+example_dir=$(realpath -m "${root}/site-example/inventory")
+# The old location, kept so a leftover copy still warns.
+legacy_example_hosts=$(realpath -m "${root}/inventory/example/hosts.yml")
+legacy_example_dir=$(realpath -m "${root}/inventory/example")
+for given in "${inventory_paths[@]+"${inventory_paths[@]}"}"; do
+    case "$given" in
+        /*) candidate=$given ;;
+        *) candidate=${root}/${given} ;;
+    esac
+    resolved=$(realpath -m "$candidate")
+    case "$resolved" in
+        "$example_hosts"|"$example_dir"|"$example_dir"/*|\
+        "$legacy_example_hosts"|"$legacy_example_dir"|"$legacy_example_dir"/*)
+            echo "WARNING: site-example/inventory is the fake example inventory (TEST-NET-1 192.0.2.0/24, VLAN 1). It is not a real site." >&2
+            break
+            ;;
+    esac
+done
+
+# secrets/ in the repo, or $BTB_SITE_DIR/secrets when BTB_SITE_DIR is set.
+secret="${BTB_SITE_SECRETS_DIR}/pull-secret.json"
+tmp_files=()
+tmp_dirs=()
+# The EXIT trap below is the only caller. Shellcheck does not see that.
+# shellcheck disable=SC2317,SC2329
+cleanup() {
+    local f d
+    if [ "${#tmp_files[@]}" -gt 0 ]; then
+        for f in "${tmp_files[@]}"; do
+            shred -u "$f" 2>/dev/null || rm -f "$f"
+        done
+    fi
+    if [ "${#tmp_dirs[@]}" -gt 0 ]; then
+        for d in "${tmp_dirs[@]}"; do
+            rm -rf "$d"
+        done
+    fi
+}
+trap cleanup EXIT
+
+has_override=0
+if [ "${#args[@]}" -gt 0 ]; then
+    for arg in "${args[@]}"; do
+        case "$arg" in
+            *pull_secret_file=*)
+                has_override=1
+                ;;
+        esac
+    done
+fi
+
+if [ "$inspect" -eq 0 ] && [ "$has_override" -eq 0 ] && [ ! -s "$secret" ] && [ "$fetch_online" -eq 1 ]; then
+    if [ -z "${RH_OFFLINE_TOKEN:-}" ]; then
+        if [ -t 0 ]; then
+            echo "The prompt has no timeout."
+            read -rs -p "Red Hat offline token: " typed_token
+            printf '\n'
+            if [ -n "$typed_token" ]; then
+                RH_OFFLINE_TOKEN=$typed_token
+                export RH_OFFLINE_TOKEN
+            fi
+            unset typed_token
+        else
+            echo "secrets/pull-secret.json is missing." >&2
+            echo "Set RH_OFFLINE_TOKEN or run ./btb --fetch-pull-secret in a terminal." >&2
+            exit 1
+        fi
+    fi
+    args+=(-e _pull_secret_online_fetch_enabled=true)
+fi
+if [ "$inspect" -eq 0 ] && [ "$needs_fetch" -eq 1 ] && [ "$has_override" -eq 0 ] && [ ! -s "$secret" ] && [ "$fetch_online" -eq 0 ]; then
+    echo "secrets/pull-secret.json is missing." >&2
+    echo "Place a Customer Portal pull secret at that path, or run ./btb --fetch-pull-secret." >&2
+    echo "A registry login is not stored there." >&2
+    exit 1
+fi
+if [ "$inspect" -eq 0 ] && [ "$needs_fetch" -eq 1 ] && [ "$has_override" -eq 0 ] && [ -s "$secret" ]; then
+    has_registry=0
+    if python3 - "$secret" << 'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+raise SystemExit(0 if "registry.redhat.io" in data.get("auths", {}) else 1)
+PY
+    then
+        has_registry=1
+    fi
+    # With no registry.redhat.io entry, a login is only needed when some Red
+    # Hat image is not already staged and verified. An explicit login
+    # (--refresh-pull-secret or BTB_REGISTRY_AUTH) is used as before.
+    if [ "$refresh" -eq 0 ] && [ "$has_registry" -eq 0 ] && [ -z "${BTB_REGISTRY_AUTH:-}" ]; then
+        probe_args=()
+        probe_next=""
+        for arg in "${args[@]+"${args[@]}"}"; do
+            if [ -n "$probe_next" ]; then
+                probe_args+=("$probe_next" "$arg")
+                probe_next=""
+                continue
+            fi
+            case "$arg" in
+                -i|--inventory|-e|--extra-vars) probe_next=$arg ;;
+                --inventory=*|--extra-vars=*|-i?*|-e?*) probe_args+=("$arg") ;;
+                --vault-id|--vault-password-file)
+                    probe_next=$arg
+                    ;;
+                --vault-id=*|--vault-password-file=*|--ask-vault-pass)
+                    probe_args+=("$arg")
+                    ;;
+            esac
+        done
+        # A vault argument the user gave is passed to the probe, so a vaulted
+        # inventory can be read. The default vault client is not added here:
+        # without a password it fails even when nothing is vaulted, which
+        # would turn every run into "login needed". A vaulted inventory with
+        # no usable password makes the probe fail, and that counts as
+        # "login needed". Vault values are never printed: the probe output
+        # goes to a private file and its stderr is discarded.
+        probe_out=$(mktemp)
+        tmp_files+=("$probe_out")
+        preflight_status=1
+        # The inventory decides drive_stage, cache_dir, and the versions.
+        # Any failure here counts as "login needed".
+        if (
+            cd "$root" &&
+            ansible localhost "${probe_args[@]+"${probe_args[@]}"}" -e "btb_root=${root}" \
+                -m ansible.builtin.debug \
+                -a "$(python3 "${root}/scripts/rh_images_preflight.py" probe-args "$root")"
+        ) > "$probe_out" 2>/dev/null; then
+            preflight_status=0
+            preflight_msg=$(python3 "${root}/scripts/rh_images_preflight.py" check "$root" "$probe_out") || preflight_status=$?
+        else
+            preflight_msg="registry.redhat.io login needed: the inventory did not resolve drive_stage and cache_dir"
+        fi
+        if [ "$preflight_status" -eq 0 ]; then
+            skip_login=1
+            echo "$preflight_msg"
+            # This run only. secrets/pull-secret.json is not changed. The role
+            # skips oc-mirror, which would read the operator index, and the
+            # pull_secret role stops requiring registry.redhat.io.
+            args+=(-e '{"btb_rh_login_skipped": true, "_pull_secret_skip_registries": ["registry.redhat.io"]}')
+        else
+            echo "${preflight_msg:-registry.redhat.io login needed: the Red Hat images could not be checked}" >&2
+        fi
+    fi
+    if [ "$needs_fetch" -eq 1 ] && [ "$skip_login" -eq 0 ] && { [ "$refresh" -eq 1 ] || [ "$has_registry" -eq 0 ]; }; then
+        login_file=""
+        if [ -n "${BTB_REGISTRY_AUTH:-}" ] && [ -s "${BTB_REGISTRY_AUTH}" ]; then
+            login_file=$BTB_REGISTRY_AUTH
+        else
+            login_dir=$(mktemp -d)
+            chmod 0700 "$login_dir"
+            tmp_dirs+=("$login_dir")
+            login_file=$login_dir/auth.json
+            printf '%s\n' '{"auths":{}}' > "$login_file"
+            chmod 0600 "$login_file"
+            if [ -t 0 ]; then
+                echo "registry.redhat.io login for this run. secrets/pull-secret.json is not changed."
+                read -r -p "Red Hat registry username: " rh_user
+                read -r -s -p "Red Hat registry password: " rh_pass
+                printf '\n'
+            elif command -v zenity >/dev/null; then
+                # Cancel exits non-zero. Treat it like an empty answer.
+                rh_user=$(zenity --entry --title="Red Hat registry" --text="registry.redhat.io username") || rh_user=""
+                rh_pass=""
+                if [ -n "$rh_user" ]; then
+                    rh_pass=$(zenity --password --title="Red Hat registry" --text="registry.redhat.io password") || rh_pass=""
+                fi
+            else
+                echo "registry.redhat.io is not in secrets/pull-secret.json." >&2
+                echo "Run ./btb in a terminal, or set BTB_REGISTRY_AUTH to a temporary podman auth file." >&2
+                exit 1
+            fi
+            if [ -z "${rh_user:-}" ] || [ -z "${rh_pass:-}" ]; then
+                unset rh_pass rh_user
+                echo "The registry.redhat.io login was cancelled or left empty. Nothing was fetched." >&2
+                echo "Run ./btb again, or set BTB_REGISTRY_AUTH to a temporary podman auth file." >&2
+                exit 1
+            fi
+            login_status=0
+            printf '%s' "$rh_pass" | podman login \
+                --authfile "$login_file" \
+                --username "$rh_user" \
+                --password-stdin \
+                registry.redhat.io || login_status=$?
+            unset rh_pass rh_user
+            chmod 0600 "$login_file"
+            if [ "$login_status" -ne 0 ]; then
+                exit "$login_status"
+            fi
+        fi
+        merge_dir=$(mktemp -d)
+        chmod 0700 "$merge_dir"
+        tmp_dirs+=("$merge_dir")
+        merge_file=$merge_dir/auth.json
+        python3 - "$secret" "$login_file" "$merge_file" << 'PY'
+import json, os, sys
+kept_path, login_path, dest = sys.argv[1:4]
+kept = json.load(open(kept_path))
+login = json.load(open(login_path))
+auths = {}
+auths.update(kept.get("auths", {}))
+auths.update(login.get("auths", {}))
+os.umask(0o177)
+with open(dest, "w") as handle:
+    json.dump({"auths": auths}, handle)
+os.chmod(dest, 0o600)
+PY
+        args+=(-e "pull_secret_file=${merge_file}")
+    fi
+fi
+
+cd "$root"
+has_vault=0
+vault_files=()
+extra_next=0
+for arg in "${args[@]+"${args[@]}"}"; do
+    if [ "$extra_next" -eq 1 ]; then
+        extra_next=0
+        case "$arg" in @*) vault_files+=("${arg#@}") ;; esac
+    fi
+    case "$arg" in
+        --vault-id|--vault-id=*|--ask-vault-pass|--vault-password-file|--vault-password-file=*)
+            has_vault=1
+            ;;
+        -e|--extra-vars)
+            extra_next=1
+            ;;
+        --extra-vars=@*)
+            vault_files+=("${arg#--extra-vars=@}")
+            ;;
+        -e@*)
+            vault_files+=("${arg#-e@}")
+            ;;
+    esac
+done
+# BTB_VAULT=1 asks for the client on any play.
+if [ "${BTB_VAULT:-0}" = "1" ]; then
+    needs_vault=1
+fi
+# A site inventory or an -e @file with vaulted values needs the client
+# too. Ansible reads group_vars and host_vars beside an inventory file.
+if [ "$needs_vault" -eq 0 ]; then
+    for given in "${inventory_paths[@]+"${inventory_paths[@]}"}" "${vault_files[@]+"${vault_files[@]}"}"; do
+        case "$given" in
+            /*) candidate=$given ;;
+            *) candidate=${root}/${given} ;;
+        esac
+        search=("$candidate")
+        if [ -f "$candidate" ]; then
+            search+=("$(dirname "$candidate")/group_vars" "$(dirname "$candidate")/host_vars")
+        fi
+        if grep -rqsF -- "\$ANSIBLE_VAULT;" "${search[@]}"; then
+            needs_vault=1
+            break
+        fi
+    done
+fi
+# Only plays that use the shared password get the vault-id client, so
+# site.yml, build_rpms, discovery, and refresh do not prompt for it.
+if [ "$inspect" -eq 0 ] && [ "$has_vault" -eq 0 ] && [ "$needs_vault" -eq 1 ]; then
+    vault_dir=$(mktemp -d)
+    chmod 0700 "$vault_dir"
+    SITE_VAULT_CACHE="$vault_dir/password"
+    export SITE_VAULT_CACHE
+    tmp_dirs+=("$vault_dir")
+    args=(--vault-id "edge@${root}/scripts/site-vault-id.sh" "${args[@]+"${args[@]}"}")
+fi
+# Last -e wins, so a user -e btb_root= cannot point the role at another tree.
+args+=(-e "btb_root=${root}")
+# Builder plays and their scripts read where the site lives from these.
+args+=(-e "btb_site_dir=${BTB_SITE_DIR_RESOLVED}" -e "btb_site_source=${BTB_SITE_SOURCE}")
+args+=(-e "btb_site_secrets_dir=${BTB_SITE_SECRETS_DIR}")
+# A user -e btb_rh_login_skipped=true must not skip oc-mirror unless the
+# preflight above verified the staged imageset. Last -e wins.
+if [ "$skip_login" -eq 0 ]; then
+    args+=(-e '{"btb_rh_login_skipped": false}')
+fi
+set +e
+if [ "${#args[@]}" -eq 0 ]; then
+    ansible-playbook
+else
+    ansible-playbook "${args[@]}"
+fi
+status=$?
+set -e
+exit "$status"

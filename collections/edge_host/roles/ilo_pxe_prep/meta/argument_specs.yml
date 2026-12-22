@@ -1,0 +1,119 @@
+---
+argument_specs:
+  main:
+    short_description: Prepare HPE iLO for PXE or restore the original snapshot.
+    description:
+      - Runs on the controller against one iLO per inventory host.
+      - apply writes a snapshot, then changes boot settings only when they differ.
+      - restore puts that snapshot back. One reboot, and only when a setting differs.
+    options:
+      ilo_pxe_prep_action:
+        type: str
+        required: false
+        default: apply
+        choices:
+          - apply
+          - restore
+        description:
+          - apply or restore.
+          - Pass -e ilo_pxe_prep_action=restore to restore. A restore tag
+            only limits tasks; it does not switch the action.
+      ilo_pxe_prep_host:
+        type: str
+        required: false
+        default: ""
+        description:
+          - iLO address used as the Redfish base URI, host or host:port.
+          - ilo_host is the inventory name this role reads when this is empty.
+      ilo_pxe_prep_username:
+        type: str
+        required: true
+        no_log: true
+        description:
+          - iLO account. Set it from vaulted group_vars.
+          - Every task that passes it sets no_log.
+      ilo_pxe_prep_password:
+        type: str
+        required: true
+        no_log: true
+        description:
+          - iLO secret. Set it from vaulted group_vars.
+          - Every task that passes it sets no_log.
+      ilo_pxe_prep_boot_mode:
+        type: str
+        required: false
+        default: ""
+        description:
+          - uefi, legacy, or empty.
+          - Empty is the same as omitting the variable, and uses
+            ilo_pxe_prep_generation_defaults.
+          - legacy is refused on Gen11.
+      ilo_pxe_prep_generation_defaults:
+        type: dict
+        required: false
+        description:
+          - Per-generation boot_mode. Gen10 and Gen11 default to uefi.
+      ilo_pxe_prep_nic:
+        type: dict
+        required: false
+        description:
+          - location (lom, flexlom, or slot), instance, and port.
+          - lom instance 1 port 1 is embedded LOM port 1.
+          - location is compared after lowercasing, so LOM and lom are the same.
+        options:
+          location:
+            type: str
+            required: false
+            default: lom
+            description:
+              - "Physical NIC location: lom, flexlom, or slot."
+              - Compared after lowercasing, so mixed case is accepted.
+          instance:
+            type: int
+            required: false
+            default: 1
+            description: 1-based NIC instance.
+          port:
+            type: int
+            required: false
+            default: 1
+            description: 1-based NIC port.
+      ilo_pxe_prep_nic_boot_attribute:
+        type: str
+        required: false
+        default: ""
+        description:
+          - BIOS attribute that enables network boot when the derived name is wrong.
+      ilo_pxe_prep_snapshot_dir:
+        type: path
+        required: false
+        default: "~/ilo-pxe-prep-snapshots"
+        description:
+          - Controller directory for the original per-host JSON snapshot.
+          - The directory mode is 0700 and each file mode is 0600.
+      ilo_pxe_prep_timeout:
+        type: int
+        required: false
+        default: 60
+        description:
+          - Seconds for each Redfish HTTP call.
+          - community.general 8.3.0 is pinned. Its modules need an explicit timeout.
+      ilo_pxe_prep_system_id:
+        type: str
+        required: false
+        default: "1"
+        description:
+          - Redfish ComputerSystem Id. HPE iLO uses 1.
+      ilo_pxe_prep_validate_certs:
+        type: bool
+        required: false
+        default: true
+        description:
+          - Verify the iLO TLS certificate before Redfish modules run.
+          - Set false only to opt out for a factory self-signed certificate.
+      ilo_pxe_prep_ca_path:
+        type: str
+        required: false
+        default: ""
+        description:
+          - CA bundle for the iLO certificate. Empty uses the controller trust store.

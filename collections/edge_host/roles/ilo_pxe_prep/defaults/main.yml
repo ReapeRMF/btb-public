@@ -1,0 +1,33 @@
+---
+# Standalone role. It is not an install component, so it has no
+# ilo_pxe_prep_enabled flag. Run playbooks/ilo_pxe_prep.yml.
+ilo_pxe_prep_action: apply
+# Empty uses ilo_host from inventory.
+ilo_pxe_prep_host: ""
+# Empty uses ilo_pxe_prep_generation_defaults for the detected generation.
+ilo_pxe_prep_boot_mode: ""
+ilo_pxe_prep_generation_defaults:
+  Gen10:
+    boot_mode: uefi
+  Gen11:
+    boot_mode: uefi
+# location is lom, flexlom, or slot. instance and port are 1-based.
+# lom instance 1 port 1 is embedded LOM port 1 (NicBoot1, NIC.LOM.1.1.IPv4).
+ilo_pxe_prep_nic:
+  location: lom
+  instance: 1
+  port: 1
+# Set this when the BIOS attribute name is not the one derived from the nic.
+ilo_pxe_prep_nic_boot_attribute: ""
+ilo_pxe_prep_snapshot_dir: "~/ilo-pxe-prep-snapshots"
+# community.general 8.3.0 warns when timeout is omitted. Its implicit 10
+# second default is deprecated there. Pass 60.
+ilo_pxe_prep_timeout: 60
+ilo_pxe_prep_system_id: "1"
+# Verify the iLO TLS certificate before any Redfish module runs.
+# community.general 8.3.0 cannot verify certificates itself.
+# Factory iLO certificates are self-signed. Set false only when you
+# accept that on this management network. Set ilo_pxe_prep_ca_path
+# to a bundle that trusts the iLO instead of turning verification off.
+ilo_pxe_prep_validate_certs: true
+ilo_pxe_prep_ca_path: ""

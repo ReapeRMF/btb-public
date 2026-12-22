@@ -1,0 +1,49 @@
+---
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_metal_ui_deprecated_names:
+  - _ui_bind_address
+  - _ui_container_name
+  - _ui_hostname
+  - _ui_image
+  - _ui_port
+  - _ui_service_name
+  - _ui_state_dir
+  - _ui_tls_dir
+  - _ui_user
+
+# Metal UI. This is the operator interface.
+# The container uses the host network and listens on genesis.
+# Private container networks are for OpenShift.
+#
+# Optional component. true matches the current install.
+# When false, do not start the UI. Nothing is served from
+# /var/lib/ocp-metal-ui. That path stays the on-media directory.
+ocp_metal_ui_enabled: true
+
+_ocp_infra_metal_ui_image: "{{ _ui_image | default('localhost/ocp-metal-ui-engine:latest') }}"
+# genesisIp, genesisHostname, and baseDomain from group_vars/ocp.yml.
+# The literals match the kickstart when those keys are absent.
+_ocp_infra_metal_ui_bind_address: "{{ _ui_bind_address | default(genesisIp | default('192.0.2.10', true)) }}"
+_ocp_infra_metal_ui_port: "{{ _ui_port | default('8080') }}"
+_ocp_infra_metal_ui_hostname: >-
+  {{ _ui_hostname
+     | default((genesisHostname | default('genisis', true)) ~ '.' ~ (baseDomain | default('example.internal', true))) }}
+_ocp_infra_metal_ui_user: "{{ _ui_user | default('10001') }}"
+_ocp_infra_metal_ui_state_dir: "{{ _ui_state_dir | default('/var/lib/ocp-metal-ui') }}"
+_ocp_infra_metal_ui_tls_dir: "{{ _ui_tls_dir | default(_ocp_infra_metal_ui_state_dir ~ '/tls') }}"
+_ocp_infra_metal_ui_container_name: "{{ _ui_container_name | default('ocp-metal-ui') }}"
+_ocp_infra_metal_ui_service_name: "{{ _ui_service_name | default('ocp-metal-ui') }}"
+
+# PostgreSQL backend (ocp-metal-ui-db on 127.0.0.1:5433, matching
+# airgap-deploy-bundle.sh). DATABASE_URL lives in the root-readable
+# 0600 env file below and is never written into the systemd unit.
+_ocp_infra_metal_ui_db_host: "127.0.0.1"
+_ocp_infra_metal_ui_db_port: 5433
+_ocp_infra_metal_ui_db_name: "ocp_metal_ui"
+_ocp_infra_metal_ui_db_user: "ocp_metal_ui"
+_ocp_infra_metal_ui_db_env_file: "{{ _ocp_infra_metal_ui_state_dir }}/db.env"
+_ocp_infra_metal_ui_db_service_name: "ocp-metal-ui-db"

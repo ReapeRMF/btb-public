@@ -1,0 +1,58 @@
+---
+- name: Read iLO before apply
+  ansible.builtin.include_tasks:
+    file: read.yml
+    apply:
+      delegate_to: localhost
+      become: false
+      tags:
+        - ilo_pxe_prep
+        - apply
+  tags:
+    - ilo_pxe_prep
+    - apply
+
+- name: Compare the iLO with the PXE settings
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_plan: >-
+      {{
+        ilo_pxe_prep_current | ilo_pxe_prep_plan(
+          'apply',
+          ilo_pxe_prep_boot_mode,
+          ilo_pxe_prep_generation_defaults,
+          ilo_pxe_prep_nic,
+          ilo_pxe_prep_nic_boot_attribute,
+          none
+        )
+      }}
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+
+- name: Save the original snapshot before any iLO change
+  ansible.builtin.include_tasks:
+    file: snapshot.yml
+    apply:
+      delegate_to: localhost
+      become: false
+      tags:
+        - ilo_pxe_prep
+        - apply
+  tags:
+    - ilo_pxe_prep
+    - apply
+
+- name: Apply the iLO diff
+  ansible.builtin.include_tasks:
+    file: write.yml
+    apply:
+      delegate_to: localhost
+      become: false
+      tags:
+        - ilo_pxe_prep
+        - apply
+  tags:
+    - ilo_pxe_prep
+    - apply

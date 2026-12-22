@@ -1,0 +1,211 @@
+{
+  "environments": [
+    {
+      "env": "{\"ANSIBLE_CONFIG\":\"/var/lib/edge-ansible/ansible.cfg\",\"ANSIBLE_ROLES_PATH\":\"/var/lib/edge-ansible/roles\",\"ANSIBLE_COLLECTIONS_PATH\":\"/var/lib/edge-ansible/collections\",\"ANSIBLE_LOCAL_TEMP\":\"/var/tmp/semaphore\"}",
+      "json": "{\"config_root_path\":\"/var/ocp-config\"}",
+      "name": "Configuration Root Path"
+    }
+  ],
+  "integration_aliases": [],
+  "integrations": [],
+  "inventories": [
+    {
+      "inventory": "hosts.yml",
+      "name": "OCP Inventory",
+      "ssh_key": "ansible-local",
+      "type": "file"
+    }
+  ],
+  "keys": [
+    {
+      "name": "ansible-local",
+      "owner": "",
+      "synchronized": false,
+      "type": "login_password"
+    },
+    {
+      "name": "ansible-vault",
+      "owner": "",
+      "synchronized": false,
+      "type": "login_password"
+    },
+    {
+      "name": "None",
+      "owner": "",
+      "synchronized": false,
+      "type": "none"
+    }
+  ],
+  "meta": {
+    "alert": false,
+    "max_parallel_tasks": 0,
+    "name": "OCP",
+    "type": ""
+  },
+  "repositories": [
+    {
+      "git_branch": "",
+      "git_url": "/var/lib/edge-ansible",
+      "name": "OCP Playbooks",
+      "ssh_key": "None"
+    }
+  ],
+  "roles": [],
+  "runners": [],
+  "schedules": [],
+  "secret_storages": [],
+  "templates": [
+    {
+      "allow_override_args_in_task": false,
+      "allow_override_branch_in_task": false,
+      "allow_parallel_tasks": false,
+      "app": "ansible",
+      "arguments": "[]",
+      "autorun": false,
+      "environments": [
+        "Configuration Root Path"
+      ],
+      "inventory": "OCP Inventory",
+      "name": "01 - Mirror Images from Disk to Edge Mirror Registry",
+      "playbook": "playbooks/mirror-imageset-to-edge.yaml",
+      "repository": "OCP Playbooks",
+      "roles": [],
+      "suppress_success_alerts": false,
+      "survey_vars": [],
+      "task_params": {
+        "allow_override_skip_galaxy_install": true,
+        "skip_galaxy_install": true
+      },
+      "type": "",
+      "vaults": [
+        {
+          "type": "password",
+          "vault_key": "ansible-vault"
+        }
+      ]
+    },
+    {
+      "allow_override_args_in_task": false,
+      "allow_override_branch_in_task": false,
+      "allow_parallel_tasks": false,
+      "app": "ansible",
+      "arguments": "[]",
+      "autorun": false,
+      "environments": [
+        "Configuration Root Path"
+      ],
+      "inventory": "OCP Inventory",
+      "name": "02- Preconfigure OCP Cluster",
+      "playbook": "playbooks/ocp-preinstall-config.yaml",
+      "repository": "OCP Playbooks",
+      "roles": [],
+      "suppress_success_alerts": false,
+      "survey_vars": [],
+      "task_params": {
+        "allow_override_skip_galaxy_install": true,
+        "skip_galaxy_install": true,
+        "skip_tags": [
+          "extra_roles"
+        ]
+      },
+      "type": "",
+      "vaults": []
+    },
+    {
+      "allow_override_args_in_task": false,
+      "allow_override_branch_in_task": false,
+      "allow_parallel_tasks": false,
+      "app": "ansible",
+      "arguments": "[]",
+      "autorun": false,
+      "environments": [
+        "Configuration Root Path"
+      ],
+      "inventory": "OCP Inventory",
+      "name": "03 - Install OCP Cluster",
+      "playbook": "playbooks/ocp-cluster-install.yaml",
+      "repository": "OCP Playbooks",
+      "roles": [],
+      "suppress_success_alerts": false,
+      "survey_vars": [],
+      "task_params": {
+        "allow_override_skip_galaxy_install": true,
+        "skip_galaxy_install": true
+      },
+      "type": "",
+      "vaults": [
+        {
+          "type": "password",
+          "vault_key": "ansible-vault"
+        }
+      ]
+    },
+    {
+      "allow_override_args_in_task": false,
+      "allow_override_branch_in_task": false,
+      "allow_parallel_tasks": false,
+      "app": "ansible",
+      "arguments": "[]",
+      "autorun": false,
+      "environments": [
+        "Configuration Root Path"
+      ],
+      "inventory": "OCP Inventory",
+      "name": "04 - Postconfigure OCP Cluster",
+      "playbook": "playbooks/ocp-postinstall-config.yaml",
+      "repository": "OCP Playbooks",
+      "roles": [],
+      "suppress_success_alerts": false,
+      "survey_vars": [],
+      "task_params": {
+        "allow_override_skip_galaxy_install": true,
+        "skip_galaxy_install": true
+      },
+      "type": "",
+      "vaults": [
+        {
+          "type": "password",
+          "vault_key": "ansible-vault"
+        }
+      ]
+    },
+    {
+      "allow_override_args_in_task": false,
+      "allow_override_branch_in_task": false,
+      "allow_parallel_tasks": false,
+      "app": "ansible",
+      "arguments": "[]",
+      "autorun": false,
+      "environments": [
+        "Configuration Root Path"
+      ],
+      "inventory": "OCP Inventory",
+      "name": "05 - Install OCP Operators",
+      "playbook": "playbooks/ocp-operators.yaml",
+      "repository": "OCP Playbooks",
+      "roles": [],
+      "suppress_success_alerts": false,
+      "survey_vars": [],
+      "task_params": {
+        "allow_override_skip_galaxy_install": true,
+        "skip_galaxy_install": true
+      },
+      "type": "",
+      "vaults": [
+        {
+          "type": "password",
+          "vault_key": "ansible-vault"
+        }
+      ]
+    }
+  ],
+  "views": [
+    {
+      "hidden": false,
+      "position": 0,
+      "sort_reverse": false,
+      "title": "All",
+      "type": "all"
+    }
+  ]
+}

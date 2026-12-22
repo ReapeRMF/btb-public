@@ -1,0 +1,13 @@
+---
+galaxy_info:
+  author: ReapeRMF
+  description: >-
+    Wait for an OpenShift agent-based install to finish with openshift-install
+    agent wait-for, resume after a timeout or error, lock auth/ down and
+    report the API and console URLs.
+  license: MIT-0
+  min_ansible_version: "2.14"
+# Hard dependencies: the installer binary and the installer state in the
+# install dir (ocp_cluster_agent_iso or a manual agent create image), and
+# flock and timeout on the host (util-linux, coreutils).
+dependencies: []

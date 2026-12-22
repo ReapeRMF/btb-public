@@ -1,0 +1,340 @@
+#!/bin/bash
+set -e
+
+echo "=== hw-discovery: installing runtime discovery service ==="
+
+cat > /usr/local/bin/hardware-discovery <<'SCRIPT'
+#!/bin/bash
+set -e
+
+echo "=== Hardware discovery starting ==="
+
+WIPE_MODE="none"
+CHAIN_MODE="no"
+export COLLECTOR_API_URL="{{ collector_api_url }}"
+
+# Tests point these at fixtures. A discovery boot leaves them unset.
+HW_DISCOVERY_CMDLINE="${HW_DISCOVERY_CMDLINE:-/proc/cmdline}"
+HW_DISCOVERY_SYS_NET="${HW_DISCOVERY_SYS_NET:-/sys/class/net}"
+HW_DISCOVERY_REPORT_PATH="${HW_DISCOVERY_REPORT_PATH:-/var/tmp/hardware.json}"
+
+# BOOTIF is the NIC iPXE booted from. pxelinux sends
+# 01-aa-bb-cc-dd-ee-ff. A plain aa:bb:cc:dd:ee:ff is also accepted.
+# Both become lowercase colon form. Anything else stays empty, and the
+# report stores JSON null. A bad or missing value does not fail the run.
+normalize_bootif() {
+  local value hex
+  value=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+  if [[ "$value" =~ ^01-([0-9a-f]{2}-){5}[0-9a-f]{2}$ ]]; then
+    hex=${value#01-}
+    printf '%s\n' "${hex//-/:}"
+    return 0
+  fi
+  if [[ "$value" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]]; then
+    printf '%s\n' "$value"
+    return 0
+  fi
+  return 0
+}
+
+read_boot_mac() {
+  local cmdline="$1"
+  local bootif
+  [ -r "$cmdline" ] || return 0
+  bootif=$(awk -v RS=' ' -F= '$1=="BOOTIF" {print substr($0, index($0, "=") + 1); exit}' "$cmdline" 2>/dev/null || true)
+  normalize_bootif "$bootif"
+}
+
+# A physical NIC has a device link. lo, bridges, bonds, vlans, veth,
+# tun/tap, and docker/virbr interfaces are left out.
+is_physical_nic() {
+  local sysnet="$1"
+  local iface="$2"
+  local path="$sysnet/$iface"
+  local devtype=""
+
+  [ -e "$path/device" ] || return 1
+  [ "$iface" != "lo" ] || return 1
+  [ ! -d "$path/bridge" ] || return 1
+  [ ! -d "$path/bonding" ] || return 1
+  [ ! -e "$path/tun_flags" ] || return 1
+  case "$iface" in
+    docker*|virbr*|veth*|tun*|tap*|br-*|bond*|vlan*|macvtap*|macvlan*|vnet*|dummy*|ifb*)
+      return 1
+      ;;
+  esac
+  if [ -r "$path/uevent" ]; then
+    devtype=$(sed -n 's/^DEVTYPE=//p' "$path/uevent")
+    case "$devtype" in
+      veth|vlan|bond|bridge|tun|tap|macvlan|macvtap|ipvlan|ipvtap|dummy)
+        return 1
+        ;;
+    esac
+  fi
+  return 0
+}
+
+# First physical NIC after LC_ALL=C sort. An empty or all-zero address
+# is skipped. The stored MAC stays lowercase and hyphen-separated.
+select_primary_mac() {
+  local sysnet="$1"
+  local iface addr path
+  local -a ifaces=()
+
+  [ -d "$sysnet" ] || return 0
+  for path in "$sysnet"/*; do
+    [ -e "$path" ] || continue
+    ifaces+=("$(basename "$path")")
+  done
+  while IFS= read -r iface; do
+    [ -n "$iface" ] || continue
+    is_physical_nic "$sysnet" "$iface" || continue
+    [ -r "$sysnet/$iface/address" ] || continue
+    addr=$(tr '[:upper:]' '[:lower:]' < "$sysnet/$iface/address" | tr -d '[:space:]')
+    [ -n "$addr" ] || continue
+    [ "$addr" != "00:00:00:00:00:00" ] || continue
+    printf '%s\n' "${addr//:/-}"
+    return 0
+  done < <(printf '%s\n' "${ifaces[@]}" | LC_ALL=C sort)
+}
+
+# Virtual media stamps the collector on the kernel command line so one
+# ramdisk can report to whichever host served the ISO.
+CMDLINE_COLLECTOR=$(awk -v RS=' ' -F= '$1=="collector" {print substr($0, index($0, "=") + 1); exit}' "$HW_DISCOVERY_CMDLINE" 2>/dev/null || true)
+if [ -n "$CMDLINE_COLLECTOR" ]; then
+  COLLECTOR_API_URL="$CMDLINE_COLLECTOR"
+fi
+
+if [ -r "$HW_DISCOVERY_CMDLINE" ]; then
+  grep -q 'wipe=strong' "$HW_DISCOVERY_CMDLINE" && WIPE_MODE="strong"
+  grep -q 'chain=yes' "$HW_DISCOVERY_CMDLINE" && CHAIN_MODE="yes"
+fi
+
+PRIMARY_ID=$(dmidecode -s system-serial-number 2>/dev/null | tr -d ' \t\r\n')
+is_placeholder_id() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    ""|unknown|none|n/a|"not applicable"|"not specified"|"default string"|"system serial number"|"to be filled by o.e.m."|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff|00000000000000000000000000000000|ffffffffffffffffffffffffffffffff)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+if is_placeholder_id "$PRIMARY_ID"; then
+  PRIMARY_ID=$(dmidecode -s system-uuid 2>/dev/null | tr -d ' \t\r\n')
+fi
+if is_placeholder_id "$PRIMARY_ID"; then
+  PRIMARY_ID=$(ip -o link show | awk '/link\/ether/ {print $2; exit}' | tr ':' '-')
+fi
+
+MAC=$(select_primary_mac "$HW_DISCOVERY_SYS_NET" || true)
+BOOT_MAC=$(read_boot_mac "$HW_DISCOVERY_CMDLINE" || true)
+IP=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4; exit}' | cut -d/ -f1)
+export PRIMARY_ID MAC BOOT_MAC IP WIPE_MODE CHAIN_MODE
+
+python3 - <<'PY' > "$HW_DISCOVERY_REPORT_PATH"
+import glob
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def run(cmd):
+    try:
+        return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Unable to collect {cmd[0]} output: {error}", file=sys.stderr)
+        return ""
+
+
+def load_json(raw):
+    try:
+        return json.loads(raw) if raw else {}
+    except json.JSONDecodeError as error:
+        print(f"Unable to parse command JSON output: {error}", file=sys.stderr)
+        return {}
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except Exception:
+        return ""
+
+
+# Empty BOOT_MAC becomes JSON null. A value is already lowercase colon form.
+boot_mac = os.environ.get("BOOT_MAC", "").strip() or None
+
+payload = {
+    "primary_id": os.environ.get("PRIMARY_ID", "") or "unknown",
+    "mac": os.environ.get("MAC", "") or "unknown",
+    "boot_mac": boot_mac,
+    "current_ip": os.environ.get("IP", "") or "unknown",
+    "wipe_mode": os.environ.get("WIPE_MODE", "none"),
+    "chain_mode": os.environ.get("CHAIN_MODE", "no"),
+    "timestamp": subprocess.check_output(["date", "-Iseconds"], text=True).strip(),
+    "source": "hw-discovery",
+    "cpu_count": os.cpu_count() or 0,
+    "ram_total_mb": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1024 * 1024),
+}
+
+# System info
+system = {}
+for key, cmd in [
+    ("manufacturer", ["dmidecode", "-s", "system-manufacturer"]),
+    ("product", ["dmidecode", "-s", "system-product-name"]),
+    ("serial", ["dmidecode", "-s", "system-serial-number"]),
+    ("uuid", ["dmidecode", "-s", "system-uuid"]),
+    ("bios_vendor", ["dmidecode", "-s", "bios-vendor"]),
+    ("bios_version", ["dmidecode", "-s", "bios-version"]),
+]:
+    value = run(cmd).strip()
+    if value:
+        system[key] = value
+payload["system"] = system
+
+# CPU and memory
+cpu_raw = run(["lscpu", "--json"])
+payload["cpu"] = load_json(cpu_raw) or {"raw": run(["lscpu"]).splitlines()}
+mem_raw = run(["dmidecode", "--type", "memory", "--json"])
+payload["memory"] = load_json(mem_raw) or {}
+bios_raw = run(["dmidecode", "--type", "bios", "--json"])
+payload["bios"] = load_json(bios_raw) or {}
+
+# Disks and storage
+lsblk_raw = run([
+    "lsblk",
+    "-J",
+    "-b",
+    "-o",
+    "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN,HCTL,ROTA,VENDOR,UUID,FSTYPE,PKNAME,PARTLABEL,PARTUUID,MAJOR,MINOR",
+])
+lsblk_data = load_json(lsblk_raw) or {}
+payload["disks"] = lsblk_data.get("blockdevices", [])
+
+# NIC interfaces
+ip_raw = run(["ip", "-j", "addr", "show"])
+payload["nics"] = load_json(ip_raw) or []
+
+# RAID / storage controller information
+raid_sections = []
+for name in ["/proc/mdstat", "/etc/mdadm/mdadm.conf"]:
+    content = read_text(name)
+    if content:
+        raid_sections.append({"source": name, "content": content})
+mdadm_raw = run(["mdadm", "--detail", "--scan"])
+if mdadm_raw.strip():
+    raid_sections.append({"source": "mdadm", "content": mdadm_raw})
+payload["raid"] = raid_sections
+
+# LLDP / switch discovery if available
+lldp_raw = run(["lldpctl", "-f", "json"])
+if lldp_raw:
+    payload["lldp"] = load_json(lldp_raw) or []
+else:
+    lldp_plain = run(["lldpctl"]).strip()
+    if lldp_plain:
+        payload["lldp"] = [{"raw": lldp_plain}]
+    else:
+        payload["lldp"] = []
+
+# Root device hints candidates for OCP
+root_candidates = []
+for disk in payload.get("disks", []):
+    if disk.get("type") not in {"disk", "raid0", "raid1", "raid10", "raid5", "raid6", "lvm"}:
+        continue
+    candidate = {
+        "deviceName": f"/dev/{disk.get('name', '')}" if disk.get('name') else None,
+        "wwn": disk.get("wwn") or disk.get("serial"),
+        "serialNumber": disk.get("serial"),
+        "vendor": disk.get("vendor"),
+        "model": disk.get("model"),
+        "sizeBytes": disk.get("size"),
+        "path": disk.get("path"),
+        "rota": disk.get("rota"),
+        "type": disk.get("type"),
+    }
+    if any(candidate.get(k) for k in ["deviceName", "wwn", "serialNumber", "vendor", "model"]):
+        root_candidates.append(candidate)
+payload["root_device_hints"] = {
+    "disks": root_candidates,
+    "preferred_disk": root_candidates[0] if root_candidates else None,
+}
+
+# Disk-by-id links for stable device names
+by_id = {}
+for path in sorted(glob.glob("/dev/disk/by-id/*")):
+    try:
+        target = os.readlink(path)
+    except OSError:
+        continue
+    by_id[os.path.basename(path)] = target
+payload["disk_by_id"] = by_id
+
+json.dump(payload, sys.stdout, indent=2, sort_keys=True)
+PY
+
+echo ">>> Report written to $HW_DISCOVERY_REPORT_PATH"
+
+# Tests stop here. A discovery boot continues on to submit and reboot.
+if [ "${HW_DISCOVERY_REPORT_ONLY:-}" = "1" ]; then
+  exit 0
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+  echo "ERROR: curl is required to submit the hardware report." >&2
+  exit 1
+fi
+
+curl --fail --show-error --silent \
+  --retry 5 --retry-connrefused --retry-delay 3 --retry-max-time 60 \
+  --connect-timeout 10 --max-time 120 \
+  -X POST -H "Content-Type: application/json" \
+  --data-binary @"$HW_DISCOVERY_REPORT_PATH" \
+  "$COLLECTOR_API_URL"
+
+if [ "$CHAIN_MODE" = "yes" ]; then
+  echo ">>> Chain mode enabled; staying up for follow-on actions."
+  while true; do
+    sleep 300
+  done
+else
+  echo ">>> Discovery complete; rebooting."
+  sleep 10
+  reboot
+fi
+SCRIPT
+
+chmod +x /usr/local/bin/hardware-discovery
+
+cat > /etc/systemd/system/hardware-discovery.service <<'SERVICE'
+[Unit]
+Description=Hardware Discovery Collection
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hardware-discovery
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable hardware-discovery.service >/dev/null 2>&1 || true
+fi
+
+mkdir -p /etc/systemd/system/multi-user.target.wants
+ln -sfn /etc/systemd/system/hardware-discovery.service /etc/systemd/system/multi-user.target.wants/hardware-discovery.service
+
+echo "=== hw-discovery: runtime discovery service installed ==="

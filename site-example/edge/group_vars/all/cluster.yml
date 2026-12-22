@@ -1,0 +1,86 @@
+# Example cluster and host site data. Fake values only:
+# TEST-NET-1 (192.0.2.0/24, RFC 5737) and QEMU OUI MACs (52:54:00:*).
+# Copy this file to $BTB_SITE_DIR/edge/group_vars/all/cluster.yml, replace
+# every value with your site's real hardware and cluster settings, and
+# remove the btb_site_example_marker key below.
+# stage-drive-payload.sh fails loudly when BTB_SITE_DIR is set and this
+# marker is still present in the staged group_vars tree.
+btb_site_example_marker: true
+
+boot_drive_device: nvme0n1
+
+# A VLAN id puts the address on nic.vlan. An empty id puts it on the NIC.
+connections: >-
+  {{
+    (
+      [
+        {
+          'name': network.hosts.edge_mirror_registry.nic_port | string,
+          'type': 'ethernet',
+          'interface': network.hosts.edge_mirror_registry.nic_port | string
+        },
+        {
+          'name': (network.hosts.edge_mirror_registry.nic_port | string) ~ '.'
+                  ~ (network.hosts.edge_mirror_registry.vlan_id | string),
+          'type': 'vlan',
+          'vlan_id': network.hosts.edge_mirror_registry.vlan_id | string,
+          'parent': network.hosts.edge_mirror_registry.nic_port | string,
+          'interface': (network.hosts.edge_mirror_registry.nic_port | string) ~ '.'
+                       ~ (network.hosts.edge_mirror_registry.vlan_id | string),
+          'ipv4_ip': network.address ~ '.' ~ (network.hosts.edge_mirror_registry.ipv4_ip | string)
+        }
+      ]
+    )
+    if ((network.hosts.edge_mirror_registry.vlan_id | default('') | string) | length > 0)
+    else
+    (
+      [
+        {
+          'name': network.hosts.edge_mirror_registry.nic_port | string,
+          'type': 'ethernet',
+          'interface': network.hosts.edge_mirror_registry.nic_port | string,
+          'ipv4_ip': network.address ~ '.' ~ (network.hosts.edge_mirror_registry.ipv4_ip | string)
+        }
+      ]
+    )
+  }}
+
+site_cluster:
+  api_ip: 221
+  apps_ip: 222
+  pull_secret: ""
+  ssh_key: ""
+  additional_trust_bundle:
+    policy:
+    certificate:
+  nodes:
+    - name: control1
+      hostname: control1
+      role: master
+      rendezvous: true
+      nic_device: eth0
+      nic_mac: "52:54:00:00:01:01"
+      nic_ip: 249
+    - name: control2
+      hostname: control2
+      role: master
+      nic_device: eth0
+      nic_mac: "52:54:00:00:01:02"
+      nic_ip: 248
+    - name: control3
+      hostname: control3
+      role: master
+      nic_device: eth0
+      nic_mac: "52:54:00:00:01:03"
+      nic_ip: 247
+
+site_dhcp_hosts:
+  - fqdn: "control1.{{ network.domain_name }}"
+    mac: "52:54:00:00:01:01"
+    ipv4_ip: "{{ network.address }}.249"
+  - fqdn: "control2.{{ network.domain_name }}"
+    mac: "52:54:00:00:01:02"
+    ipv4_ip: "{{ network.address }}.248"
+  - fqdn: "control3.{{ network.domain_name }}"
+    mac: "52:54:00:00:01:03"
+    ipv4_ip: "{{ network.address }}.247"

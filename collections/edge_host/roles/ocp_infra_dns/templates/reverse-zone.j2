@@ -1,0 +1,15 @@
+$TTL {{ _ocp_infra_dns_zone_ttl }}
+@   IN  SOA {{ _ocp_infra_dns_nameserver }} root.{{ _ocp_infra_dns_reverse_zone }}. (
+            {{ _ocp_infra_dns_zone_serial }} ; Serial
+            3h    ; Refresh
+            1h     ; Retry
+            1w    ; Expire
+            1h )  ; Minimum TTL
+
+; Name Servers
+@   IN  NS  {{ _ocp_infra_dns_nameserver }}
+
+; PTR Records
+{% for record in _ocp_infra_dns_ptr_records -%}
+{{ record.name }}    IN  PTR    {{ record.value }}
+{% endfor %}

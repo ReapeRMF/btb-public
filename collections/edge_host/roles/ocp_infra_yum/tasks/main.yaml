@@ -1,0 +1,18 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Sync YUM repositories
+  import_tasks: yum-repo-sync.yaml
+  when: ocp_infra_yum_sync_repo is true
+
+- name: Sync YUM packages
+  import_tasks: yum-package-sync.yaml
+  when: ocp_infra_yum_sync_package is true
+
+- name: Configure YUM clients
+  import_tasks: configure-yum-client.yaml
+  when: ocp_infra_yum_config_client is true
+
+- name: Fetch GPG Key
+  import_tasks: fetch-gpg-key.yaml
+  when: ocp_infra_yum_fetch_gpg is true

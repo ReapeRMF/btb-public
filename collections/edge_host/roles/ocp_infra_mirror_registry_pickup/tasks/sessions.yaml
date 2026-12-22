@@ -1,0 +1,21 @@
+- name: Set ClientAliveCountMax in SSHd config
+  ansible.builtin.lineinfile:
+   backup: true
+   path: /etc/ssh/sshd_config
+   regexp: '^#*ClientAliveCountMax.*$'
+   line: 'ClientAliveCountMax 3'
+  notify: restart sshd
+
+- name: Set timeout for shell session in profile
+  ansible.builtin.lineinfile:
+   path: /etc/profile.d/tmout.sh
+   regexp: '^declare -xr TMOUT=.*$'
+   line: '#declare -xr TMOUT=600'
+
+- name: Set StopIdleSessionSec in logind config
+  ansible.builtin.lineinfile:
+   backup: true
+   path: /etc/systemd/logind.conf
+   regexp: '^StopIdleSessionSec.*$'
+   line: '#StopIdleSessionSec=600'
+  notify: restart systemd-logind

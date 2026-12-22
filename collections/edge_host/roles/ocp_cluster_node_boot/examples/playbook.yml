@@ -1,0 +1,9 @@
+---
+# Standalone example:
+#   ansible-playbook -i examples/hosts.yml examples/playbook.yml \
+#     -e @ilo-secret.yml --ask-vault-pass
+- name: Boot the cluster nodes from the agent ISO
+  hosts: ocp_node_boot
+  gather_facts: false
+  roles:
+    - role: ocp_cluster_node_boot

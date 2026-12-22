@@ -1,0 +1,5 @@
+- name: Execute rsync for copy
+  ansible.builtin.command:
+    cmd: >-
+      rsync -av --no-perms {{ ocp_imageset_copy_imageset_source_dir }}/*.tar
+      {{ ocp_imageset_copy_imageset_dest_dir }}

@@ -1,0 +1,42 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_cluster_installer_ocp_version: "{{ ocp_installer_ocp_version | default('4.20.36') }}"
+ocp_cluster_installer_ocp_platform: "{{ ocp_installer_ocp_platform | default('baremetal') }}"
+ocp_cluster_installer_ocp_method: "{{ ocp_installer_ocp_method | default('agent_iso') }}"
+
+ocp_cluster_installer_installer_dir: >-
+  {{ ocp_installer_installer_dir
+     | default('/opt/ocp/' ~ ocp_cluster_installer_ocp_platform ~ '/' ~ ocp_cluster_installer_ocp_version) }}
+ocp_cluster_installer_install_dir: >-
+  {{ ocp_installer_install_dir | default(ocp_cluster_installer_installer_dir ~ '/install') }}
+ocp_cluster_installer_ocp_installer_stage_dir: >-
+  {{ ocp_installer_ocp_installer_stage_dir
+     | default('/var/tmp/ocp-installer-' ~ ocp_cluster_installer_ocp_version) }}
+
+ocp_cluster_installer_ocp_installer_url: >-
+  {{ ocp_installer_ocp_installer_url
+     | default('https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/'
+               ~ ocp_cluster_installer_ocp_version
+               ~ '/openshift-install-rhel9-amd64.tar.gz') }}
+ocp_cluster_installer_ocp_installer_filename: >-
+  {{ ocp_installer_ocp_installer_filename | default('openshift-install-rhel9-amd64.tar.gz') }}
+ocp_cluster_installer_ocp_installer_extract: "{{ ocp_installer_ocp_installer_extract | default(true) }}"
+# Inventory name openshift_install_sha256, or pass this variable.
+_ocp_cluster_installer_sha256: "{{ _ocp_installer_sha256 | default(openshift_install_sha256 | default('')) }}"
+
+ocp_cluster_installer_ocp_rhcos_url: >-
+  {{ ocp_installer_ocp_rhcos_url
+     | default('https://mirror.openshift.com/pub/openshift-v4/x86_64/dependencies/rhcos/'
+               ~ (ocp_cluster_installer_ocp_version.split('.')[:2] | join('.'))
+               ~ '/' ~ ocp_cluster_installer_ocp_version
+               ~ '/rhcos-' ~ ocp_cluster_installer_ocp_version
+               ~ '-x86_64-live-iso.x86_64.iso') }}
+ocp_cluster_installer_ocp_rhcos_image_filename: >-
+  {{ ocp_installer_ocp_rhcos_image_filename
+     | default('rhcos-' ~ ocp_cluster_installer_ocp_version ~ '-x86_64-live-iso.x86_64.iso') }}
+ocp_cluster_installer_ocp_rhcos_image_stage_dir: >-
+  {{ ocp_installer_ocp_rhcos_image_stage_dir | default('/var/www/html') }}
+# Inventory name rhcos_live_iso_sha256, or pass this variable.
+_ocp_cluster_installer_rhcos_sha256: >-
+  {{ _ocp_installer_rhcos_sha256 | default(rhcos_live_iso_sha256 | default('')) }}

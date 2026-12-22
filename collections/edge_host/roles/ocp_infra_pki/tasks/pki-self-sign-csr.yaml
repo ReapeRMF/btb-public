@@ -1,0 +1,30 @@
+- name: Self-sign CSR
+  community.crypto.x509_certificate:
+    path: "{{ ocp_infra_pki_csr_certificate_filename }}"
+    csr_path: "{{ ocp_infra_pki_csr_staging_dir }}/{{ ocp_infra_pki_csr_filename }}"
+    privatekey_path: "{{ ocp_infra_pki_key_staging_dir }}/{{ ocp_infra_pki_key_filename }}"
+    provider: selfsigned
+
+- name: Check for existance of signed certificate file
+  ansible.builtin.stat:
+    path: "{{ ocp_infra_pki_csr_certificate_filename }}"
+  register: pki_signed_cert_file_status
+
+- name: Set permissions on signed certificate
+  ansible.builtin.file:
+    path: "{{ ocp_infra_pki_csr_certificate_filename }}"
+    owner: "{{ ocp_infra_pki_csr_certificate_owner }}"
+    group: "{{ ocp_infra_pki_csr_certificate_group }}"
+    mode: "{{ ocp_infra_pki_csr_certificate_mode }}"
+  when: pki_signed_cert_file_status.stat.exists
+
+- name: Add signed certificate to local trust
+  ansible.builtin.copy:
+    src: "{{ ocp_infra_pki_csr_certificate_filename }}"
+    dest: /etc/pki/ca-trust/source/anchors/
+    remote_src: true
+    owner: "{{ ocp_infra_pki_csr_certificate_owner }}"
+    group: "{{ ocp_infra_pki_csr_certificate_group }}"
+    mode: "{{ ocp_infra_pki_csr_certificate_mode }}"
+  notify: Update system CA trust
+  when: pki_signed_cert_file_status.stat.exists

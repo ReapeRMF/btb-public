@@ -1,0 +1,49 @@
+# The pre-prefix variable names still work through the aliases in
+# defaults/main.yaml. This prints which ones are set, once per role and run:
+# the role may be included in loops, so a host fact remembers that the
+# message was shown.
+# The names come from the list in defaults/main.yaml and are matched
+# whole, because some prefixes are shared with variables of other roles.
+# docs/upgrading.md lists every old -> new name.
+# Each host first records the old names it has (a host fact), then one
+# run_once task reads them from every host of the play, so a name set
+# for any host is reported and not only one set for the first host.
+# This holds for the default linear strategy without serial; strategy: free
+# or serial: can show it once per host or batch.
+
+- name: Record deprecated ocp_infra_mirror_registry_pickup names set for this host  # noqa var-naming[no-role-prefix]
+  vars:
+    _old: >-
+      {{ query('ansible.builtin.varnames',
+                '^(?:' ~ (_ocp_infra_mirror_registry_pickup_deprecated_names | join('|')) ~ ')$') }}
+  when: _old | length > 0
+  ansible.builtin.set_fact:
+    _ocp_deprecated_names_found: >-
+      {{ (_ocp_deprecated_names_found | default({}))
+      | combine({'ocp_infra_mirror_registry_pickup': _old}) }}
+
+- name: Warn once about deprecated ocp_infra_mirror_registry_pickup variable names  # noqa var-naming[no-role-prefix]
+  vars:
+    _old: >-
+      {{ ansible_play_hosts | map('extract', hostvars)
+      | map(attribute='_ocp_deprecated_names_found', default={})
+      | map(attribute='ocp_infra_mirror_registry_pickup', default=[])
+      | flatten | unique | sort }}
+  when:
+    - _old | length > 0
+    - "'ocp_infra_mirror_registry_pickup' not in (_ocp_deprecations_warned | default([]))"
+  run_once: true
+  block:
+    - name: Warn about deprecated ocp_infra_mirror_registry_pickup variable names
+      ansible.builtin.debug:
+        msg: >-
+          Deprecated variable names are set: {{ _old | join(', ') }}. Rename
+          them with the ocp_infra_mirror_registry_pickup_ prefix (docs/upgrading.md). The old
+          names will be removed in a later release.
+
+    # The fact is shared by the roles that were renamed. It holds the roles
+    # that have already warned in this run, so it carries no role prefix.
+    - name: Remember that the ocp_infra_mirror_registry_pickup warning was shown  # noqa var-naming[no-role-prefix]
+      ansible.builtin.set_fact:
+        _ocp_deprecations_warned: >-
+          {{ (_ocp_deprecations_warned | default([])) + ['ocp_infra_mirror_registry_pickup'] }}

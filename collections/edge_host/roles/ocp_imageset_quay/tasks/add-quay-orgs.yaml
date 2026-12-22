@@ -1,0 +1,14 @@
+- name: Create Quay Organization
+  infra.quay_configuration.quay_organization:
+    quay_host: "{{ ocp_imageset_quay_preferred_url_scheme }}://{{ ocp_imageset_quay_server_fqdn }}"
+    validate_certs: "{{ ocp_imageset_quay_validate_cert }}"
+    quay_username: "{{ ocp_imageset_quay_users[0].username }}"
+    quay_password: "{{ ocp_imageset_quay_users[0].password }}"
+    name: "{{ quay_orgs_array.name }}"
+  no_log: true
+
+- name: Create Quay Teams(s)
+  ansible.builtin.include_tasks: add-quay-teams.yaml
+  loop: "{{ quay_orgs_array.teams }}"
+  loop_control:
+    loop_var: quay_teams_array

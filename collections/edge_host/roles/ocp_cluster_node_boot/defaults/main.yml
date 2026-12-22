@@ -1,0 +1,41 @@
+---
+# Boot the cluster nodes from the agent ISO.
+#   redfish_virtual_media: insert the ISO URL as iLO virtual media, set a
+#                          one-time CD boot and power the node on or reset it
+#   manual:                print the ISO URL and what to do; changes nothing
+#   none:                  do nothing (nodes are booted some other way)
+ocp_cluster_node_boot_method: manual
+
+# boot: boot the nodes. eject: remove the ISO from virtual media (run after
+# the install finished; redfish_virtual_media only).
+ocp_cluster_node_boot_action: boot
+
+# URL the BMC fetches the ISO from. Required for boot and for eject (eject
+# removes only media with this URL). For example
+# http://192.0.2.10/pub/ocp-agent/agent.x86_64.iso
+ocp_cluster_node_boot_iso_url: ""
+
+# [{name: master-0, bmc_address: 192.0.2.31}, ...]. bmc_address is the iLO
+# host or host:port. Names must be unique. Optional per node:
+# redfish_system and redfish_manager (@odata.id paths) when the first
+# member of /redfish/v1/Systems or /Managers is not the right one.
+ocp_cluster_node_boot_nodes: []
+
+# One shared iLO account for every node (the maintainer, Dec 9 2026). Put the
+# password in the vault; it is never logged.
+ocp_cluster_node_boot_bmc_username: ""
+ocp_cluster_node_boot_bmc_password: ""
+# Keep certificate checks on. iLO ships a self-signed certificate: put the
+# iLO CA (or the iLO certificate itself) in a PEM file on the edge host and
+# point ca_path at it. Empty uses the system trust store.
+ocp_cluster_node_boot_validate_certs: true
+ocp_cluster_node_boot_ca_path: ""
+
+# Install dir: the role reads the agent ISO stamp and the install-complete
+# and install-started markers here, and writes .btb-nodes-booted.json.
+# ocp_cluster_install_dir moves all three install roles at once.
+ocp_cluster_node_boot_install_dir: "{{ ocp_cluster_install_dir | default('/opt/ocp/baremetal/4.20.36/install') }}"
+
+# Boot again even when the nodes were booted from this ISO, or the install
+# has started or finished.
+ocp_cluster_node_boot_force: "{{ ocp_cluster_install_force | default(false) }}"

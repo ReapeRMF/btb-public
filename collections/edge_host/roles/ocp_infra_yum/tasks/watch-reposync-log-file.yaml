@@ -1,0 +1,23 @@
+- name: Check reposync task job status
+  ansible.builtin.async_status:
+    jid: "{{ job_id }}"
+  register: reposync_job_status
+  ignore_errors: true
+
+- name: Read latest log entries
+  ansible.builtin.command: "tail -n 15 {{ ocp_infra_yum_sync_log_file }}"
+  register: current_log
+  changed_when: false
+
+- name: Print log snippet
+  ansible.builtin.debug:
+    var: current_log.stdout_lines
+
+- name: Pause before next refresh
+  ansible.builtin.pause:
+    seconds: 3
+  when: not reposync_job_status.finished
+
+- name: Continue to loop until mirror task job is finished
+  include_tasks: watch-reposync-log-file.yaml
+  when: not reposync_job_status.finished

@@ -1,0 +1,15 @@
+- name: restart named
+  ansible.builtin.systemd_service:
+    name: named-chroot
+    state: restarted
+    daemon_reload: true
+
+- name: restart firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: reloaded
+
+- name: reload NetworkManager
+  ansible.builtin.systemd_service:
+    name: NetworkManager
+    state: reloaded

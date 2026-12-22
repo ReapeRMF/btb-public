@@ -1,0 +1,74 @@
+- name: Install wget
+  ansible.builtin.dnf:
+   name: wget
+   state: installed
+
+- name: Install tar
+  ansible.builtin.dnf:
+   name: tar
+   state: installed
+
+- name: Install gzip
+  ansible.builtin.dnf:
+   name: gzip
+   state: installed
+
+- name: Create location for OCP client download
+  ansible.builtin.file:
+   name: "{{ ocp_cluster_clients_oc_binary_stage_dir }}"
+   state: directory
+   owner: root
+   group: root
+   mode: "0755"
+
+- name: Require the OpenShift client SHA256
+  ansible.builtin.assert:
+    that:  # yamllint disable-line rule:indentation
+      - _ocp_cluster_clients_oc_sha256 is match('^[0-9a-fA-F]{64}$')  # yamllint disable-line rule:indentation
+    fail_msg: >-
+      OpenShift client download needs a sha256. Set openshift_client_sha256
+      in the repo's pins/versions.yml (staged as group_vars/all/versions.yml)
+      or pass _ocp_cluster_clients_oc_sha256. The archive was not downloaded.
+
+- name: Check the OpenShift client stage directory
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_clients_oc_binary_stage_dir }}"  # yamllint disable-line rule:indentation
+  register: _ocp_cluster_clients_oc_stage
+
+- name: Download OCP command-line client
+  ansible.builtin.get_url:
+    url: "{{ ocp_cluster_clients_oc_binary_download_url }}"  # yamllint disable-line rule:indentation
+    dest: "{{ ocp_cluster_clients_oc_binary_stage_dir }}/{{ ocp_cluster_clients_oc_binary_download_url | basename }}"
+    mode: "0644"
+    checksum: "sha256:{{ _ocp_cluster_clients_oc_sha256 }}"
+  when: not ansible_check_mode or (_ocp_cluster_clients_oc_stage.stat.isdir | default(false))
+
+- name: Check the downloaded OpenShift client archive
+  ansible.builtin.stat:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+    path: "{{ ocp_cluster_clients_oc_binary_stage_dir }}/{{ ocp_cluster_clients_oc_binary_download_url | basename }}"  # yamllint disable-line rule:indentation
+  register: _ocp_cluster_clients_oc_archive
+
+- name: Extract OCP command-line client
+  ansible.builtin.unarchive:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+    src: "{{ ocp_cluster_clients_oc_binary_stage_dir }}/{{ ocp_cluster_clients_oc_binary_download_url | basename }}"  # yamllint disable-line rule:indentation
+    dest: "{{ ocp_cluster_clients_oc_binary_stage_dir }}/"
+    remote_src: true
+  when:
+    - ocp_cluster_clients_oc_binary_extract | bool  # yamllint disable-line rule:indentation
+    - not ansible_check_mode or (_ocp_cluster_clients_oc_archive.stat.exists | default(false))
+
+- name: Move OCP command-line client to shared location
+  ansible.builtin.shell:
+   cmd: "cp {{ ocp_cluster_clients_oc_binary_stage_dir }}/oc {{ ocp_cluster_clients_oc_binary_install_dir }}/"
+   creates: "{{ ocp_cluster_clients_oc_binary_install_dir }}/oc"
+  when: ocp_cluster_clients_oc_binary_extract is true
+
+- name: Move kubectl command-line client to shared location
+  ansible.builtin.shell:
+   cmd: "cp {{ ocp_cluster_clients_oc_binary_stage_dir }}/kubectl {{ ocp_cluster_clients_oc_binary_install_dir }}/"
+   creates: "{{ ocp_cluster_clients_oc_binary_install_dir }}/kubectl"
+  when: ocp_cluster_clients_oc_binary_extract is true

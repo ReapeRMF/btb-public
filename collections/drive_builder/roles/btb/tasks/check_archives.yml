@@ -1,0 +1,14 @@
+---
+# Read every staged tar through to the last byte. A later run of an
+# unchanged file uses the stamp and does not read it again.
+
+- name: Read staged archives through to the end
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/check_archives.py"
+      - --stamp
+      - "{{ cache_dir }}/archive-checks"
+      - --root
+      - "{{ drive_stage }}"
+  changed_when: false

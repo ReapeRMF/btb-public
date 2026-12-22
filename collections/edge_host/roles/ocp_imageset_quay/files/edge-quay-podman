@@ -1,0 +1,16 @@
+#!/bin/bash
+# Quay Podman for the edge play.
+# The Lexar runs host podman as unconfined root. A :Z volume then
+# lsetxattr's the directory and postgresql-quay starts.
+# The edge play is inside the execution environment. nsenter reaches the
+# host namespaces, and runcon enters that same unconfined domain.
+# Do not use systemd-run here. Its transient unit is collected when the
+# podman command returns, and the container goes with it.
+# A linger account still goes through edge-user-podman.
+set -euo pipefail
+if [ -n "${EDGE_PODMAN_USER:-}" ]; then
+    exec /usr/local/sbin/edge-user-podman "$@"
+fi
+exec /usr/bin/nsenter -t 1 -m -u -i -p -- \
+    /usr/bin/runcon unconfined_u:unconfined_r:unconfined_t:s0 \
+    /usr/bin/podman "$@"

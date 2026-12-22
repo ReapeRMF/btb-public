@@ -1,0 +1,149 @@
+---
+# Finds the CD/DVD virtual media slot of one iLO. Every request carries the
+# shared iLO password, so every uri task here is no_log; failures are
+# reported by the asserts, which print the node and HTTP status only.
+
+- name: Read the service root of {{ _ocp_cluster_node_boot_node.name }}
+  ansible.builtin.uri:
+    url: "https://{{ _ocp_cluster_node_boot_node.bmc_address }}/redfish/v1"
+    method: GET
+    url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+    url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+    ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+    status_code: [200]
+  register: _ocp_cluster_node_boot_root
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Stop when the BMC is not an HPE iLO
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_node_boot_root.status | default(-1) == 200
+      - (_ocp_cluster_node_boot_root.json.Vendor | default('')) == 'HPE'
+        or 'Hpe' in (_ocp_cluster_node_boot_root.json.Oem | default({}))
+    fail_msg: >-
+      {{ _ocp_cluster_node_boot_node.name }} ({{ _ocp_cluster_node_boot_node.bmc_address }}):
+      HTTP {{ _ocp_cluster_node_boot_root.status | default('no answer') }},
+      vendor {{ _ocp_cluster_node_boot_root.json.Vendor | default('unknown') }}.
+      {{ _vendor_hint if (_ocp_cluster_node_boot_root.status | default(-1)) != -1 else _tls_hint }}
+    quiet: true
+  vars:
+    _tls_hint: >-
+      No HTTP answer: the iLO is unreachable, or (most often) its TLS
+      certificate is not trusted. Keep validate_certs on and set
+      ocp_cluster_node_boot_ca_path to the iLO CA (README "Troubleshooting").
+    _vendor_hint: >-
+      redfish_virtual_media supports HPE iLO only. Use
+      ocp_cluster_node_boot_method=manual for other BMCs.
+
+# Systems/1 and Managers/1 on a plain iLO 5/6, but read from the
+# collections so other layouts work. A node entry may name them with
+# redfish_system and redfish_manager (the @odata.id paths).
+- name: List the systems and managers of {{ _ocp_cluster_node_boot_node.name }}
+  ansible.builtin.uri:
+    url: "https://{{ _ocp_cluster_node_boot_node.bmc_address }}/redfish/v1/{{ item }}"
+    method: GET
+    url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+    url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+    ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+  loop: [Systems, Managers]
+  register: _ocp_cluster_node_boot_members
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Pick the system and manager of {{ _ocp_cluster_node_boot_node.name }}
+  ansible.builtin.set_fact:
+    _ocp_cluster_node_boot_system_path: >-
+      {{ _ocp_cluster_node_boot_node.redfish_system
+         | default(((_ocp_cluster_node_boot_members.results[0].json | default({})).Members
+                    | default([{}]) | first)['@odata.id'] | default(''), true) }}
+    _ocp_cluster_node_boot_manager_path: >-
+      {{ _ocp_cluster_node_boot_node.redfish_manager
+         | default(((_ocp_cluster_node_boot_members.results[1].json | default({})).Members
+                    | default([{}]) | first)['@odata.id'] | default(''), true) }}
+
+- name: Stop when the system or manager is unknown
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_node_boot_system_path | length > 0
+      - _ocp_cluster_node_boot_manager_path | length > 0
+    fail_msg: >-
+      {{ _ocp_cluster_node_boot_node.name }}: /redfish/v1/Systems returned HTTP
+      {{ _ocp_cluster_node_boot_members.results[0].status | default('no answer') }} and
+      /redfish/v1/Managers HTTP
+      {{ _ocp_cluster_node_boot_members.results[1].status | default('no answer') }}, with no
+      member to use (401 means the shared iLO account was refused).
+    quiet: true
+
+- name: List the virtual media of {{ _ocp_cluster_node_boot_node.name }}
+  ansible.builtin.uri:
+    url: "https://{{ _ocp_cluster_node_boot_node.bmc_address }}{{ _ocp_cluster_node_boot_manager_path }}/VirtualMedia"
+    method: GET
+    url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+    url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+    ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+  register: _ocp_cluster_node_boot_vm_list
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Stop when the virtual media list is unreadable
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_node_boot_vm_list.status | default(-1) == 200
+    fail_msg: >-
+      {{ _ocp_cluster_node_boot_node.name }}: reading {{ _ocp_cluster_node_boot_manager_path }}/VirtualMedia
+      returned HTTP {{ _ocp_cluster_node_boot_vm_list.status | default('no answer') }}
+      (401 means the shared iLO account was refused).
+    quiet: true
+
+- name: Read each virtual media slot of {{ _ocp_cluster_node_boot_node.name }}
+  ansible.builtin.uri:
+    url: "https://{{ _ocp_cluster_node_boot_node.bmc_address }}{{ item['@odata.id'] }}"
+    method: GET
+    url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+    url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+    ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+  loop: "{{ _ocp_cluster_node_boot_vm_list.json.Members | default([]) }}"
+  register: _ocp_cluster_node_boot_vm_slots
+  check_mode: false
+  no_log: true
+
+- name: Pick the CD/DVD slot
+  ansible.builtin.set_fact:
+    _ocp_cluster_node_boot_cd: >-
+      {{ ((_slots | selectattr('MediaTypes', 'contains', 'CD') | list)
+          + (_slots | selectattr('MediaTypes', 'contains', 'DVD') | list))
+         | first | default({}) }}
+  vars:
+    _slots: >-
+      {{ _ocp_cluster_node_boot_vm_slots.results | map(attribute='json')
+         | selectattr('MediaTypes', 'defined') | list }}
+
+- name: Stop when there is no CD/DVD slot
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_node_boot_cd | length > 0
+    fail_msg: >-
+      {{ _ocp_cluster_node_boot_node.name }}: no CD/DVD virtual media slot
+      under {{ _ocp_cluster_node_boot_manager_path }}/VirtualMedia.
+    quiet: true
+
+- name: Record the media action URLs
+  ansible.builtin.set_fact:
+    _ocp_cluster_node_boot_eject_url: >-
+      https://{{ _ocp_cluster_node_boot_node.bmc_address }}{{
+      _ocp_cluster_node_boot_cd.Actions['#VirtualMedia.EjectMedia'].target }}
+    _ocp_cluster_node_boot_insert_url: >-
+      https://{{ _ocp_cluster_node_boot_node.bmc_address }}{{
+      _ocp_cluster_node_boot_cd.Actions['#VirtualMedia.InsertMedia'].target }}

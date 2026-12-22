@@ -1,0 +1,60 @@
+---
+argument_specs:
+  main:
+    short_description: Boot the cluster nodes from the agent ISO.
+    description:
+      - redfish_virtual_media inserts the ISO on each iLO, sets a one-time CD boot and powers on or resets the node.
+      - A per-node stamp of the agent ISO stamp sum stops a re-run from rebooting a node already booted from it.
+      - Nothing is rebooted once the install has started or is stamped complete, unless forced.
+    options:
+      ocp_cluster_node_boot_method:
+        type: str
+        default: manual
+        choices: [redfish_virtual_media, manual, none]
+        description: How the nodes get booted.
+      ocp_cluster_node_boot_action:
+        type: str
+        default: boot
+        choices: [boot, eject]
+        description: Boot the nodes, or eject the ISO after the install.
+      ocp_cluster_node_boot_iso_url:
+        type: str
+        default: ""
+        description:
+          - URL the BMC fetches the ISO from.
+          - Required for redfish_virtual_media boot and eject; eject removes only media with this URL.
+      ocp_cluster_node_boot_nodes:
+        type: list
+        elements: dict
+        default: []
+        description:
+          - Nodes as unique name and non-empty bmc_address (iLO host or host:port).
+          - Optional redfish_system and redfish_manager (@odata.id paths) per node.
+      ocp_cluster_node_boot_bmc_username:
+        type: str
+        default: ""
+        no_log: true
+        description: Shared iLO user.
+      ocp_cluster_node_boot_bmc_password:
+        type: str
+        default: ""
+        no_log: true
+        description: Shared iLO password. Keep it in the vault.
+      ocp_cluster_node_boot_validate_certs:
+        type: bool
+        default: true
+        description: Verify the iLO HTTPS certificate. Keep true and set ca_path for a self-signed iLO.
+      ocp_cluster_node_boot_ca_path:
+        type: str
+        default: ""
+        description: PEM file with the iLO CA (or iLO certificate). Empty uses the system trust store.
+      ocp_cluster_node_boot_install_dir:
+        type: path
+        description:
+          - Install dir with the agent ISO stamp and the install-started and install-complete markers.
+          - Defaults to ocp_cluster_install_dir, else /opt/ocp/baremetal/4.20.36/install.
+      ocp_cluster_node_boot_force:
+        type: bool
+        description:
+          - Boot every node again even when already booted from this ISO, or the install started or finished.
+          - Defaults to ocp_cluster_install_force, else false.

@@ -1,0 +1,8 @@
+- name: Copy vCenter CA Certificate from Configuration Staging Directory
+  ansible.builtin.shell:
+   cmd: "cp {{ ocp_cluster_pre_install_ocp_config_staging_root_dir }}/cluster-install/vcenter-ca-cert.pem /etc/pki/ca-trust/source/anchors/"  # yamllint disable-line rule:line-length
+  when: ocp_cluster_pre_install_platform == "vsphere"
+
+- name: Update CA Trust
+  ansible.builtin.shell:
+   cmd: "update-ca-trust"

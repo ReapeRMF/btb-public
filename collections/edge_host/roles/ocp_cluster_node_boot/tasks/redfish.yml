@@ -1,0 +1,49 @@
+---
+- name: Require the Redfish inputs
+  ansible.builtin.include_tasks: inputs.yml
+
+- name: Report nodes already booted from this ISO
+  ansible.builtin.debug:
+    msg: >-
+      {{ (ocp_cluster_node_boot_nodes | map(attribute='name') | difference(_pending_names)) | join(', ') }}
+      already booted from this ISO
+      ({{ ocp_cluster_node_boot_install_dir }}/.btb-nodes-booted.json). Not
+      rebooting them (ocp_cluster_install_force=true to boot again).
+  vars:
+    _pending_names: "{{ _ocp_cluster_node_boot_pending | map(attribute='name') | list }}"
+  when: _ocp_cluster_node_boot_pending | length < ocp_cluster_node_boot_nodes | length
+
+# .btb-install-started.json (ocp_cluster_install_wait) means the agents
+# are installing. A reset now would break the install, so nothing boots.
+- name: Report a started install
+  ansible.builtin.debug:
+    msg: >-
+      The install in {{ ocp_cluster_node_boot_install_dir }} has started
+      (.btb-install-started.json). Not booting any node
+      (ocp_cluster_install_force=true to boot anyway).
+  when:
+    - _ocp_cluster_node_boot_started | bool
+    - _ocp_cluster_node_boot_pending | length == 0
+
+- name: Stop when nodes are not booted but the install has started
+  ansible.builtin.fail:
+    msg: >-
+      {{ _ocp_cluster_node_boot_pending | map(attribute='name') | join(', ') }}
+      were not booted from this ISO, but the install in
+      {{ ocp_cluster_node_boot_install_dir }} has started
+      (.btb-install-started.json). Booting them now could reset nodes that
+      are installing. If a node really still needs the ISO, boot it by hand,
+      or set ocp_cluster_install_force=true to boot every node again.
+  when:
+    - _ocp_cluster_node_boot_started | bool
+    - _ocp_cluster_node_boot_pending | length > 0
+
+# The stamp is rewritten after each node, so a failure on one node never
+# reboots the nodes before it on the retry.
+- name: Boot each node that still needs it
+  ansible.builtin.include_tasks: node.yml
+  loop: "{{ _ocp_cluster_node_boot_pending }}"
+  loop_control:
+    loop_var: _ocp_cluster_node_boot_node
+    label: "{{ _ocp_cluster_node_boot_node.name }}"
+  when: not (_ocp_cluster_node_boot_started | bool)

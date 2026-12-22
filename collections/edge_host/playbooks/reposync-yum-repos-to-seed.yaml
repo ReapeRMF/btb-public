@@ -1,0 +1,33 @@
+- name: seed_reposync yum repos
+  hosts: seed
+  become: true
+
+  vars_files:
+    # Defined in group_vars/all/site.yml
+    - "{{ global_vars_file }}"
+    # Defined in host_vars/seed.yaml
+    - "{{ seed_vars_file }}"
+
+  tasks:
+    - name: seed_Apply ocp_infra_yum role
+      ansible.builtin.include_role:
+        name: ocp_infra_yum
+      vars:
+        ocp_infra_yum_sync_repo: >-
+          {{ yum_sync_repo if yum_sync_repo is defined
+          else item.sync }}
+        ocp_infra_yum_sync_repo_id: >-
+          {{ yum_sync_repo_id if yum_sync_repo_id is defined
+          else item.repo_id }}
+        ocp_infra_yum_sync_staging_dir: >-
+          {{ yum_sync_staging_dir if yum_sync_staging_dir is defined
+          else item.staging_dir }}
+        ocp_infra_yum_fetch_gpg: >-
+          {{ yum_fetch_gpg if yum_fetch_gpg is defined
+          else item.fetch_gpg_key }}
+        ocp_infra_yum_gpg_key_url: >-
+          {{ yum_gpg_key_url if yum_gpg_key_url is defined
+          else item.gpg_key_url }}
+      # Loop through the array of image sets defined in the seed_vars file
+      loop: "{{ yum_repositories.syncs }}"
+      when: "item != ''"

@@ -1,0 +1,24 @@
+---
+# Show every optional package the trim could not stage as a real
+# [WARNING], read from cache/trim/skipped-optional.txt (one tab separated
+# line per package: name, sources, reason, note). Included right after the
+# selection and again at the end of fetch, so the warning is also the last
+# thing an operator sees. Needs no variable from the caller. An empty or
+# missing file warns about nothing.
+
+- name: Read the skipped optional packages
+  ansible.builtin.slurp:
+    src: "{{ btb_trim_dir }}/skipped-optional.txt"
+  register: _btb_skipped_file
+  failed_when: false
+
+- name: Warn about each optional package that is not staged
+  btb_warn:
+    messages: >-
+      {{
+        (_btb_skipped_file.content | default('') | b64decode).splitlines()
+        | reject('equalto', '')
+        | map('regex_replace', '^([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$',
+              'optional package \1 is NOT staged (needed by: \2; \3). \4')
+        | list
+      }}

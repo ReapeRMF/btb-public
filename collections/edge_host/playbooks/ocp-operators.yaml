@@ -1,0 +1,42 @@
+- hosts: ocp_operators
+  become: true
+  environment:
+    PATH: "/usr/local/bin:{{ lookup('env', 'PATH') }}"
+  vars_files:
+    # Defined in group_vars/all/site.yml
+    - "{{ global_vars_file }}"
+    # Defined in host_vars/edge.yaml
+    - "{{ edge_vars_file }}"
+
+  vars:
+    ocp_operator_install_ocp_install_dir: "{{ ocp_cluster.install_dir }}"
+
+  tasks:
+    - name: Apply ocp_operator_install role
+      ansible.builtin.include_role:
+        name: ocp_operator_install
+      vars:
+        # Pull from the edge_vars_file and set the ocp_operator_install role variables
+        ocp_operator_install_name: "{{ item.name }}"
+        ocp_operator_install_namespace: "{{ item.namespace }}"
+        ocp_operator_install_target_namespaces: "{{ item.target_namespaces }}"
+        ocp_operator_install_package: "{{ item.package }}"
+        ocp_operator_install_ocp_install_dir: "{{ ocp_cluster.install_dir }}"
+      # Loop through the array of OCP Operators defined in the edge_vars_file
+      loop: "{{ ocp_cluster.operators }}"
+
+    - name: Apply ocp_operator_osus role
+      ansible.builtin.include_role:
+        name: ocp_operator_osus
+      vars:
+        # Pull from the global_vars_file and set the ocp_operator_osus role variables
+        ocp_operator_osus_site_domain_name: "{{ osus_site_domain_name if osus_site_domain_name is defined else network.domain_name }}"  # yamllint disable-line rule:line-length
+        # Pull from the edge_vars_file and set the ocp_operator_osus role variables
+        ocp_operator_osus_edge_mirror_registry_fqdn: "{{ osus_edge_mirror_registry_fqdn if osus_edge_mirror_registry_fqdn is defined else (hostname ~ '.' ~ network.domain_name) }}"  # yamllint disable-line rule:line-length
+        ocp_operator_osus_ocp_install_dir: "{{ osus_ocp_install_dir if osus_ocp_install_dir is defined else ocp_cluster.install_dir }}"  # yamllint disable-line rule:line-length
+        ocp_operator_osus_operator_name: "{{ osus_operator_name if osus_operator_name is defined else (ocp_cluster.operators | selectattr('package', 'equalto', 'cincinnati-operator') | map(attribute='package') | first) }}"  # yamllint disable-line rule:line-length
+        ocp_operator_osus_namespace: "{{ osus_namespace if osus_namespace is defined else (ocp_cluster.operators | selectattr('package', 'equalto', 'cincinnati-operator') | map(attribute='namespace') | first) }}"  # yamllint disable-line rule:line-length
+        ocp_operator_osus_olm_package_name: "{{ osus_olm_package_name if osus_olm_package_name is defined else (ocp_cluster.operators | selectattr('package', 'equalto', 'cincinnati-operator') | map(attribute='package') | first) }}"  # yamllint disable-line rule:line-length
+        ocp_operator_osus_graph_data_image_url: "{{ osus_graph_data_image_url if osus_graph_data_image_url is defined else (hostname ~ '.' ~ network.domain_name ~ '/' ~ (ocp_cluster.operators | selectattr('package', 'equalto', 'cincinnati-operator') | map(attribute='config.ocp_graph_data_image_path') | first)) }}"  # yamllint disable-line rule:line-length
+        ocp_operator_osus_releases_url: "{{ osus_releases_url if osus_releases_url is defined else (hostname ~ '.' ~ network.domain_name ~ '/' ~ (ocp_cluster.operators | selectattr('package', 'equalto', 'cincinnati-operator') | map(attribute='config.ocp_releases_path') | first)) }}"  # yamllint disable-line rule:line-length
+        ocp_operator_osus_update_service_name: "{{ osus_update_service_name if osus_update_service_name is defined else (ocp_cluster.operators | selectattr('package', 'equalto', 'cincinnati-operator') | map(attribute='config.update_service_name') | first) }}"  # yamllint disable-line rule:line-length

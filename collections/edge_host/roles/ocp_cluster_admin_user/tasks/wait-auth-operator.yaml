@@ -1,0 +1,34 @@
+# Bounded wait. _ocp_cluster_admin_user_wait_settled false needs only
+# Available=True (the API answers and the operator is up). true also needs
+# Progressing=False, which is the oauth-openshift rollout having finished.
+- name: Wait for the authentication cluster operator
+  ansible.builtin.command:
+    argv: >-
+      {{ _ocp_cluster_admin_user_oc
+         + ['get', 'clusteroperator', 'authentication', '-o',
+            'jsonpath={range .status.conditions[*]}{.type}={.status}{"\\n"}{end}'] }}
+  register: _ocp_cluster_admin_user_auth_op
+  until:
+    - _ocp_cluster_admin_user_auth_op.rc == 0
+    - "'Available=True' in _ocp_cluster_admin_user_auth_op.stdout_lines"
+    - not _ocp_cluster_admin_user_wait_settled or 'Progressing=False' in _ocp_cluster_admin_user_auth_op.stdout_lines
+  retries: "{{ ocp_cluster_admin_user_wait_retries | int }}"
+  delay: "{{ ocp_cluster_admin_user_wait_delay | int }}"
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Require a ready authentication operator
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_admin_user_auth_op.rc == 0
+      - "'Available=True' in _ocp_cluster_admin_user_auth_op.stdout_lines"
+      - not _ocp_cluster_admin_user_wait_settled or 'Progressing=False' in _ocp_cluster_admin_user_auth_op.stdout_lines
+    fail_msg: >-
+      The authentication cluster operator was not ready after
+      {{ (ocp_cluster_admin_user_wait_retries | int) + 1 }} checks
+      {{ ocp_cluster_admin_user_wait_delay }} seconds apart. Last oc exit code
+      {{ _ocp_cluster_admin_user_auth_op.rc }}. Conditions:
+      {{ _ocp_cluster_admin_user_auth_op.stdout_lines | default([]) | join(', ') }}
+      {{ _ocp_cluster_admin_user_auth_op.stderr | default('') | trim | truncate(200) }}
+      Check the cluster with: oc get clusteroperator authentication

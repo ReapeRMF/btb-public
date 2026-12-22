@@ -1,0 +1,20 @@
+- name: Refuse placeholder password hashes in the service VM kickstart
+  ansible.builtin.assert:
+    that:
+      - "'REPLACE_WITH_' not in (ocp_infra_service_component_kickstart_root_password_hash | string)"
+      - "'REPLACE_WITH_' not in (ocp_infra_service_component_kickstart_grub_pbkdf2 | string)"
+      - (ocp_infra_service_component_kickstart_root_password_hash | string | length) > 0
+      - (ocp_infra_service_component_kickstart_grub_pbkdf2 | string | length) > 0
+    fail_msg: >-
+      Set ocp_infra_service_component_kickstart_root_password_hash and
+      ocp_infra_service_component_kickstart_grub_pbkdf2 from your site vault before
+      rendering the service VM kickstart.
+  no_log: true
+
+- name: Copy kickstart file
+  ansible.builtin.template:
+    src: "{{ service_component_kickstart_template }}"
+    dest: "{{ ocp_infra_service_component_root_dir }}/ks/kickstart.ks"
+    owner: root
+    group: root
+    mode: "0644"

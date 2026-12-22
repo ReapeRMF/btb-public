@@ -1,0 +1,1541 @@
+#!/usr/bin/python3
+"""Run the OpenShift cluster install play for an Airgap UI request.
+
+The Airgap UI runs in a container as uid 10001. It cannot run the
+install. When its Install button is pressed it drops a request file in
+the shared workspace. This runner runs on the edge host as root, from
+ocp-install-runner.service (started by ocp-install-runner.path), or by
+hand. It:
+
+1. Does nothing and exits 0 unless the root-owned config file sets
+   OCP_INSTALL_ENABLED=1. The UI cannot write that file.
+2. Takes a lock, so only one install runs at a time.
+3. Validates each request strictly (allowed keys only, owner, paths
+   inside the workspace with no symlinks or "..", sha256 of every file).
+4. Copies the verified bytes to a root-only run directory, so the UI
+   cannot change a file after it was checked.
+5. Runs ansible-playbook on that copy. The shared edge password is read
+   by ansible itself through --vault-id edge@/usr/local/sbin/site-vault-id.
+   This runner never reads it, and it is not in the request, argv, the
+   environment, the status file, or the log.
+6. Writes a status JSON and a log the UI can read, and moves the request
+   to done/ or failed/.
+
+Unlock (the maintainer's option a). After first boot nothing on the host holds the
+shared edge password, and a systemd service has no terminal to ask for it.
+So a root operator unlocks first:
+
+    sudo /usr/local/sbin/ocp-install-runner unlock
+
+It prompts on the terminal with no echo and writes /run/site-vault.pass
+(tmpfs, root, 0600, atomic). That is the file site-vault-id already reads,
+so ansible still gets the password only through
+--vault-id edge@/usr/local/sbin/site-vault-id. A transient systemd timer
+shreds the file 15 minutes after the unlock if no install used it. The
+runner refuses a request while the file is missing or older than that,
+and shreds the file at the end of every play (success, failure, timeout,
+or a kill). `scrub` (the service's ExecStopPost) and `expire` (the
+timer's command) are the other two subcommands.
+
+Python 3.9 standard library only (RHEL 9 /usr/bin/python3).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import errno
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import select
+import signal
+import shutil
+import stat
+import subprocess
+import sys
+import termios
+import time
+import uuid
+
+DEFAULT_CONFIG = "/etc/sysconfig/ocp-install-runner"
+
+# Every key the config file may set, with its default. A key not listed
+# here makes the config invalid, and an invalid config means disabled.
+DEFAULTS = {
+    "OCP_INSTALL_ENABLED": "0",
+    "OCP_INSTALL_WORKSPACE": "/var/lib/ocp-metal-ui/ansible-workspace",
+    "OCP_INSTALL_UI_UID": "10001",
+    "OCP_INSTALL_STATE_DIR": "/var/lib/ocp-install-runner",
+    "OCP_INSTALL_PLAYBOOK": "/var/lib/edge-ansible/playbooks/ocp-cluster-install.yaml",
+    "OCP_INSTALL_INVENTORY": "/var/lib/edge-ansible/hosts.yml",
+    "OCP_INSTALL_ANSIBLE_PLAYBOOK": "/usr/bin/ansible-playbook",
+    "OCP_INSTALL_ANSIBLE_CONFIG": "/var/lib/edge-ansible/ansible.cfg",
+    "OCP_INSTALL_COLLECTIONS_PATH": "/var/lib/edge-ansible/collections",
+    "OCP_INSTALL_VAULT_ID": "/usr/local/sbin/site-vault-id",
+    "OCP_INSTALL_VAULT_PRECHECK": "1",
+    "OCP_INSTALL_PLAYBOOK_DIR": "/var/lib/edge-ansible",
+    "OCP_INSTALL_REQUEST_MAX_AGE": "900",
+    "OCP_INSTALL_TIMEOUT": "21600",
+    "OCP_JOB_01_ENABLED": "0",
+    "OCP_JOB_02_ENABLED": "0",
+    "OCP_JOB_03_ENABLED": "",
+    "OCP_JOB_04_ENABLED": "0",
+    "OCP_JOB_05_ENABLED": "0",
+    "OCP_JOB_ENFORCE_ORDER": "0",
+}
+
+# Workspace layout. requests/ belongs to the UI. The runner dir belongs
+# to root, and the UI can only read it.
+REQUESTS_DIR = "ocp-install-requests"
+RUNNER_DIR = "ocp-install-runner"
+# Raw run logs are root only: ansible output may hold secrets.
+LOG_MODE = 0o600
+# Redacted run logs are read by the UI container (uid 10001) for live tailing.
+REDACTED_LOG_MODE = 0o644
+HEARTBEAT_INTERVAL_SECONDS = 30
+# Largest OCP_INSTALL_TIMEOUT: 6 h 50 m, below the unit's TimeoutStartSec=7h.
+MAX_TIMEOUT_SECONDS = 24600
+# Status files are read by the UI container (uid 10001), which has no
+# shared group with root on the host, so they stay world readable. They
+# hold no secret: state, message, times, and sha256 of the input files.
+STATUS_MODE = 0o644
+RUNNER_SUBDIRS = ("status", "logs", "done", "failed")
+
+REQUEST_KEYS = {"request_id", "requested_at", "files"}
+REQUEST_V2_KEYS = {"schema_version", "request_id", "requested_at", "job_id", "params", "files"}
+JOB_ALLOWLIST = {
+    "mirror-images-from-disk": {
+        "step_id": "01",
+        "playbook": "playbooks/mirror-imageset-to-edge.yaml",
+        "needs_vault": True,
+        "needs_unlock": True,
+        "needs_files": False,
+        "flag": "OCP_JOB_01_ENABLED",
+        "allowed_params": set(),
+        "prereq_step": None,
+    },
+    "preconfigure-cluster": {
+        "step_id": "02",
+        "playbook": "playbooks/ocp-preinstall-config.yaml",
+        "needs_vault": False,
+        "needs_unlock": False,
+        "needs_files": False,
+        "flag": "OCP_JOB_02_ENABLED",
+        "allowed_params": set(),
+        "prereq_step": None,
+    },
+    "install-cluster": {
+        "step_id": "03",
+        "playbook": "playbooks/ocp-cluster-install.yaml",
+        "needs_vault": True,
+        "needs_unlock": True,
+        "needs_files": True,
+        "flag": "OCP_JOB_03_ENABLED",
+        "allowed_params": set(),
+        "prereq_step": None,
+    },
+    "postconfigure-cluster": {
+        "step_id": "04",
+        "playbook": "playbooks/ocp-postinstall-config.yaml",
+        "needs_vault": True,
+        "needs_unlock": True,
+        "needs_files": False,
+        "flag": "OCP_JOB_04_ENABLED",
+        "allowed_params": set(),
+        "prereq_step": "03",
+    },
+    "install-operators": {
+        "step_id": "05",
+        "playbook": "playbooks/ocp-operators.yaml",
+        "needs_vault": True,
+        "needs_unlock": True,
+        "needs_files": False,
+        "flag": "OCP_JOB_05_ENABLED",
+        "allowed_params": set(),
+        "prereq_step": "04",
+    },
+}
+FILE_KEYS = {"install_config", "agent_config", "inventory"}
+FILE_ENTRY_KEYS = {"path", "sha256"}
+FILE_NAMES = {
+    "install_config": {"install-config.yaml"},
+    "agent_config": {"agent-config.yaml"},
+    "inventory": {"inventory.yml", "inventory.yaml"},
+}
+STAGED_NAMES = {
+    "install_config": "install-config.yaml",
+    "agent_config": "agent-config.yaml",
+    "inventory": "inventory.yml",
+}
+PASSWORD_LIKE = re.compile(
+    r"pass|pwd|secret|token|credential|cred|key|auth|vault|private",
+    re.IGNORECASE,
+)
+REQUEST_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{7,63}$")
+TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$")
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+PATH_PART = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+MAX_REQUEST_BYTES = 16 * 1024
+MAX_FILE_BYTES = 4 * 1024 * 1024
+MAX_PATH_DEPTH = 8
+CHILD_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+# The file site-vault-id already reads (scripts/site-vault-id.sh). It must
+# stay this exact path: ansible reaches the password only through that client.
+VAULT_PASS_FILE = "/run/site-vault.pass"
+RUNNER_PATH = "/usr/local/sbin/ocp-install-runner"
+UNLOCK_IDLE_SECONDS = 900
+# expire fires on a timer set at unlock time. Slack covers timer jitter.
+EXPIRE_SLACK_SECONDS = 30
+EXPIRE_UNIT = "ocp-install-runner-expire"
+# Written in the state dir while a play runs, so scrub and expire can tell
+# a play in flight from a plain service start with nothing to do.
+PLAY_MARKER = "play-started"
+MAX_PASSWORD_BYTES = 1024
+UNLOCK_COMMAND = "sudo /usr/local/sbin/ocp-install-runner unlock"
+LOCKED_MESSAGE = (
+    f"Run '{UNLOCK_COMMAND}' on the edge host first, then press Install again. "
+    "The shared edge password is locked."
+)
+EXPIRED_MESSAGE = (
+    f"The unlock expired (15 minutes with no install). Run '{UNLOCK_COMMAND}' "
+    "on the edge host again, then press Install again."
+)
+
+
+class ConfigError(Exception):
+    pass
+
+
+class Rejected(Exception):
+    """A request that is refused before anything runs. code is a short
+    machine-readable reason the UI can act on (for example "locked")."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def utc_now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def log(message: str) -> None:
+    # stderr goes to the journal. Never pass request content here.
+    print(f"ocp-install-runner: {message}", file=sys.stderr, flush=True)
+
+
+def _owner_ok(st: os.stat_result, owner: int) -> bool:
+    return st.st_uid == owner and not (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+
+
+def load_config(path: str, owner: int) -> dict:
+    """Read KEY=VALUE lines. The file must be a regular file owned by
+    the runner's user (root) and writable by nobody else."""
+    config = dict(DEFAULTS)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return config
+    except OSError as error:
+        raise ConfigError(f"{path} cannot be opened safely ({errno.errorcode.get(error.errno, error.errno)})")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ConfigError(f"{path} is not a regular file")
+        if not _owner_ok(st, owner):
+            raise ConfigError(f"{path} must be owned by uid {owner} and not group or world writable")
+        data = os.read(fd, 65536).decode("utf-8")
+    finally:
+        os.close(fd)
+    for number, raw in enumerate(data.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise ConfigError(f"{path}:{number} is not KEY=VALUE")
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key not in DEFAULTS:
+            raise ConfigError(f"{path}:{number} sets unknown key {key}")
+        config[key] = value
+    for key in ("OCP_INSTALL_UI_UID", "OCP_INSTALL_REQUEST_MAX_AGE", "OCP_INSTALL_TIMEOUT"):
+        if not config[key].isdigit():
+            raise ConfigError(f"{key} must be a whole number")
+    timeout = int(config["OCP_INSTALL_TIMEOUT"])
+    if timeout < 1:
+        raise ConfigError("OCP_INSTALL_TIMEOUT must be at least 1 second")
+    if timeout > MAX_TIMEOUT_SECONDS:
+        log(f"OCP_INSTALL_TIMEOUT {timeout} is above {MAX_TIMEOUT_SECONDS} seconds (6 h 50 m), "
+            "the most the 7 h service limit allows; using the cap")
+        config["OCP_INSTALL_TIMEOUT"] = str(MAX_TIMEOUT_SECONDS)
+    for key in (
+        "OCP_JOB_01_ENABLED",
+        "OCP_JOB_02_ENABLED",
+        "OCP_JOB_04_ENABLED",
+        "OCP_JOB_05_ENABLED",
+        "OCP_JOB_ENFORCE_ORDER",
+    ):
+        if config[key] not in ("0", "1"):
+            raise ConfigError(f"{key} must be 0 or 1")
+    if config["OCP_JOB_03_ENABLED"] not in ("", "0", "1"):
+        raise ConfigError("OCP_JOB_03_ENABLED must be empty, 0, or 1")
+    for key, value in config.items():
+        if key.endswith(("_WORKSPACE", "_STATE_DIR", "_PLAYBOOK", "_PLAYBOOK_DIR", "_INVENTORY", "_CONFIG", "_PATH", "_VAULT_ID")):
+            if not os.path.isabs(value):
+                raise ConfigError(f"{key} must be an absolute path")
+    return config
+
+
+def enabled(config: dict) -> bool:
+    return config["OCP_INSTALL_ENABLED"] == "1"
+
+
+# --- safe directory handling ------------------------------------------
+
+def open_dir(path: str) -> int:
+    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def ensure_owned_dir(parent_fd: int, name: str, owner: int, mode: int) -> int:
+    """Open (or create) a directory owned by the runner. A directory with
+    another owner, or one others can write, is refused: the UI must not
+    be able to swap what root writes into."""
+    try:
+        os.mkdir(name, mode, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError as error:
+        raise ConfigError(f"{name} is not a plain directory ({errno.errorcode.get(error.errno, error.errno)})")
+    st = os.fstat(fd)
+    if not _owner_ok(st, owner):
+        os.close(fd)
+        raise ConfigError(f"{name} must be owned by uid {owner} and not group or world writable")
+    os.fchmod(fd, mode)
+    return fd
+
+
+def ensure_state_dir(path: str, owner: int) -> int:
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    parent = open_dir(os.path.dirname(path))
+    try:
+        return ensure_owned_dir(parent, os.path.basename(path), owner, 0o700)
+    finally:
+        os.close(parent)
+
+
+def write_atomic(dir_fd: int, name: str, data: bytes, mode: int) -> None:
+    tmp = f".{name}.{uuid.uuid4().hex}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+    try:
+        try:
+            os.write(fd, data)
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        # Any failure, including a full /run: do not leave a temp file that
+        # may hold the password.
+        try:
+            os.unlink(tmp, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+
+
+# --- the unlock file ----------------------------------------------------
+
+def _unescape_mount(text: str) -> str:
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), text)
+
+
+def fs_type_of(path: str, mountinfo: str = None) -> str:
+    """Filesystem type of the mount that holds path (longest mount point
+    wins, and a later mount shadows an earlier one)."""
+    if mountinfo is None:
+        with open("/proc/self/mountinfo", encoding="utf-8") as handle:
+            mountinfo = handle.read()
+    path = os.path.realpath(path)
+    best_len = -1
+    best_type = ""
+    for line in mountinfo.splitlines():
+        head, sep, tail = line.partition(" - ")
+        fields = head.split()
+        if not sep or len(fields) < 5 or not tail.split():
+            continue
+        mount_point = _unescape_mount(fields[4])
+        prefix = mount_point.rstrip("/")
+        if mount_point == "/" or path == mount_point or path.startswith(prefix + "/"):
+            if len(mount_point) >= best_len:
+                best_len = len(mount_point)
+                best_type = tail.split()[0]
+    return best_type
+
+
+def is_tmpfs(path: str, mountinfo: str = None) -> bool:
+    return fs_type_of(path, mountinfo) == "tmpfs"
+
+
+def shred_file(path: str) -> bool:
+    """Overwrite then unlink. A symlink is only unlinked, never followed.
+    Returns True when something was removed.
+
+    The unlock file is on tmpfs, where overwriting does nothing useful: the
+    file system may keep the old pages, and nothing reaches a disk. The
+    unlink is what removes the password. The overwrite is kept only because
+    it is harmless and would help if the file ever sat on a disk."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # A symlink or an odd node: remove the name and stop.
+        try:
+            os.unlink(path)
+            return True
+        except FileNotFoundError:
+            return False
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and st.st_size:
+            os.write(fd, os.urandom(min(st.st_size, 65536)))
+            os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    return True
+
+
+def password_file_problem(path: str, owner: int, now: float, check_fs: bool):
+    """None when the unlock file is usable, else (code, message)."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "locked", LOCKED_MESSAGE
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_mode & 0o077 or st.st_nlink != 1:
+        return "unlock-unsafe", (
+            "The unlock file is not a root-owned 0600 regular file, so it was not used. "
+            f"Remove it and run '{UNLOCK_COMMAND}' again.")
+    if check_fs and not is_tmpfs(os.path.dirname(path) or "/"):
+        return "unlock-unsafe", "The unlock file is not on tmpfs, so it was not used."
+    if now - st.st_mtime > UNLOCK_IDLE_SECONDS:
+        shred_file(path)
+        return "unlock-expired", EXPIRED_MESSAGE
+    return None
+
+
+def read_secret(fd: int, prompt: str) -> str:
+    """Read one line from the terminal with echo off. The value stays in
+    this process; it is never logged or put in an argument list."""
+    os.write(fd, prompt.encode())
+    saved = termios.tcgetattr(fd)
+    quiet = termios.tcgetattr(fd)
+    quiet[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSAFLUSH, quiet)
+    try:
+        buf = bytearray()
+        while True:
+            ch = os.read(fd, 1)
+            if not ch:
+                raise Rejected("no password was entered")
+            if ch in (b"\n", b"\r"):
+                break
+            buf += ch
+            if len(buf) > MAX_PASSWORD_BYTES:
+                raise Rejected(f"the password is longer than {MAX_PASSWORD_BYTES} bytes")
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+        os.write(fd, b"\n")
+    try:
+        value = buf.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Rejected("the password is not UTF-8")
+    if not value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise Rejected("the password is empty or has control characters")
+    return value
+
+
+def tool(name: str, relaxed: bool) -> str:
+    """Absolute path of a systemd tool. Only the test mode looks on PATH."""
+    if relaxed:
+        return shutil.which(name) or name
+    return f"/usr/bin/{name}"
+
+
+def start_expiry_timer(relaxed: bool) -> bool:
+    """A transient timer, so no unit file is needed on the media. A new
+    unlock replaces the old timer."""
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    runner = os.path.abspath(__file__) if relaxed else RUNNER_PATH
+    try:
+        subprocess.run([tool("systemctl", relaxed), "stop", f"{EXPIRE_UNIT}.timer", f"{EXPIRE_UNIT}.service"],
+                       timeout=30, check=False, **quiet)
+        result = subprocess.run(
+            [tool("systemd-run", relaxed), "--quiet", "--collect", f"--unit={EXPIRE_UNIT}",
+             "--description=Remove the OpenShift install unlock file", "--on-active=15m",
+             runner, "expire"] + (["--allow-non-root"] if relaxed else []),
+            timeout=30, check=False, **quiet)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def cmd_unlock(args, owner: int) -> int:
+    relaxed = args.allow_non_root
+    path = args.pass_file if (relaxed and args.pass_file) else VAULT_PASS_FILE
+    if owner != 0 and not relaxed:
+        log("unlock must run as root")
+        return 1
+    directory = os.path.dirname(path)
+    if not relaxed and not is_tmpfs(directory):
+        log(f"{directory} is not tmpfs, so the password would reach disk; refusing")
+        return 1
+    try:
+        tty = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        log("unlock needs a terminal to prompt on; run it from a root shell or ssh session, not from a script")
+        return 1
+    try:
+        try:
+            dir_fd = open_dir(directory)
+        except OSError:
+            log(f"{directory} cannot be opened safely")
+            return 1
+        try:
+            st = os.fstat(dir_fd)
+            if st.st_uid != owner or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                log(f"{directory} is not owned by the runner's user or is group or world writable; refusing")
+                return 1
+            try:
+                first = read_secret(tty, "Shared edge password: ")
+                again = read_secret(tty, "Again: ")
+            except Rejected as error:
+                log(f"not unlocked: {error}")
+                return 1
+            except KeyboardInterrupt:
+                log("not unlocked: interrupted")
+                return 1
+            if not hmac.compare_digest(first.encode(), again.encode()):
+                log("not unlocked: the two entries differ")
+                return 1
+            os.umask(0o077)
+            try:
+                write_atomic(dir_fd, os.path.basename(path), (first + "\n").encode("utf-8"), 0o600)
+                os.fsync(dir_fd)
+            except OSError as error:
+                log(f"not unlocked: could not write {path} ({errno.errorcode.get(error.errno, error.errno)})")
+                return 1
+        finally:
+            os.close(dir_fd)
+    finally:
+        os.close(tty)
+    del first, again
+    if not start_expiry_timer(relaxed):
+        shred_file(path)
+        log("not unlocked: the 15 minute expiry timer could not be started")
+        return 1
+    print(f"Unlocked. {path} is removed after the install finishes, or after "
+          f"{UNLOCK_IDLE_SECONDS // 60} minutes if nothing uses it.")
+    return 0
+
+
+def _runner_lock_held(state_dir: str) -> bool:
+    try:
+        fd = os.open(os.path.join(state_dir, "runner.lock"), os.O_RDWR | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+    finally:
+        os.close(fd)
+
+
+def _config_or_defaults(path: str, owner: int) -> dict:
+    # expire and scrub must work even when the config file is damaged:
+    # removing the password is always safe.
+    try:
+        return load_config(path, owner)
+    except ConfigError:
+        return dict(DEFAULTS)
+
+
+def cmd_expire(args, owner: int) -> int:
+    """Run by the transient timer. Shred the unlock file unless a play is
+    running right now (that play may still need the password)."""
+    path = args.pass_file if (args.allow_non_root and args.pass_file) else VAULT_PASS_FILE
+    state_dir = _config_or_defaults(args.config, owner)["OCP_INSTALL_STATE_DIR"]
+    if os.path.exists(os.path.join(state_dir, PLAY_MARKER)) and _runner_lock_held(state_dir):
+        log("an install is running; leaving the unlock file for it")
+        return 0
+    try:
+        age = time.time() - os.lstat(path).st_mtime
+    except FileNotFoundError:
+        return 0
+    if age < UNLOCK_IDLE_SECONDS - EXPIRE_SLACK_SECONDS:
+        log("the unlock file is newer than the idle limit (unlocked again); leaving it")
+        return 0
+    shred_file(path)
+    log("the unlock expired, so the password file was removed")
+    return 0
+
+
+def cmd_scrub(args, owner: int) -> int:
+    """The service's ExecStopPost. After a run that did not clean up (the
+    runner was killed), remove the unlock file and the marker."""
+    path = args.pass_file if (args.allow_non_root and args.pass_file) else VAULT_PASS_FILE
+    state_dir = _config_or_defaults(args.config, owner)["OCP_INSTALL_STATE_DIR"]
+    marker = os.path.join(state_dir, PLAY_MARKER)
+    # Another runner (for example one started by hand) holds the lock and may
+    # be mid-play. This service start did nothing, so leave its file alone.
+    if _runner_lock_held(state_dir):
+        log("another runner holds the lock; leaving the unlock file")
+        return 0
+    if os.path.lexists(marker):
+        shred_file(path)
+        try:
+            os.unlink(marker)
+        except FileNotFoundError:
+            pass
+        log("a play did not finish cleanly; the unlock file was removed")
+    return 0
+
+
+# --- request validation -----------------------------------------------
+
+def _no_duplicates(pairs):
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise Rejected(f"duplicate key {key!r}")
+        seen[key] = value
+    return seen
+
+
+def _reject_constant(value):
+    raise Rejected(f"invalid JSON constant {value}")
+
+
+def _check_keys(obj, allowed: set, where: str) -> None:
+    if not isinstance(obj, dict):
+        raise Rejected(f"{where} must be a JSON object")
+    for key in obj:
+        if key not in allowed and PASSWORD_LIKE.search(str(key)):
+            raise Rejected(f"{where} has a password-like field; credentials never go in a request")
+    unknown = sorted(set(obj) - allowed)
+    if unknown:
+        raise Rejected(f"{where} has unknown keys: {', '.join(unknown)}")
+    missing = sorted(allowed - set(obj))
+    if missing:
+        raise Rejected(f"{where} is missing keys: {', '.join(missing)}")
+
+
+
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----")
+_PEM_END = re.compile(r"-----END [A-Z0-9 ]*(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----")
+_AUTH_HEADER = re.compile(
+    r"""(?i)(\bauthorization\s*[:=]\s*(?:bearer|basic)\s+)([^\s"',;]+)"""
+)
+_BEARER_TOKEN = re.compile(r"(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{8,})")
+_URL_CREDS = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]+:)([^\s/]+)(@[^\s/@]+)")
+_JSON_SECRET = re.compile(
+    r'("([A-Za-z0-9_.-]*(?:pass|pwd|secret|token|credential|cred|key|auth|vault|private)[A-Za-z0-9_.-]*)"\s*:\s*")((?:\\.|[^"\\])*)(")',
+    re.IGNORECASE,
+)
+_CLI_SECRET_EQ = re.compile(
+    r"""(--[A-Za-z0-9_-]*(?:pass|pwd|secret|token|credential|cred|key|auth|private)[A-Za-z0-9_-]*=)([^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')""",
+    re.IGNORECASE,
+)
+_CLI_SECRET_SP = re.compile(
+    r"""(--[A-Za-z0-9_-]*(?:pass|pwd|secret|token|credential|cred|key|auth|private)[A-Za-z0-9_-]*\s+)(?!-)([^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')""",
+    re.IGNORECASE,
+)
+_SHORT_MYSQL_P = re.compile(r"""(?<!\S)(-p)([^\s"']{2,})""")
+_YAML_BLOCK_KEY = re.compile(
+    r"^(\s*)([A-Za-z0-9_.-]*(?:pass|pwd|secret|token|credential|cred|key|auth|vault|private)[A-Za-z0-9_.-]*)\s*:\s*[|>][+-]?\d*\s*(?:#.*)?$",
+    re.IGNORECASE,
+)
+_KV_SECRET = re.compile(
+    r"""(?i)(^|[\s,{;])([A-Za-z_][A-Za-z0-9_.-]*(?:pass|pwd|secret|token|credential|cred|key|auth|vault|private)[A-Za-z0-9_.-]*)(\s*[:=]\s*)(?!\[REDACTED\])("[^"]*"|'[^']*'|[^\s,;}\]#]+)"""
+)
+
+
+class LogRedactor:
+    """Line-by-line secret redactor for the 0644 UI-readable run log."""
+
+    def __init__(self) -> None:
+        self._in_pem = False
+        self._yaml_block_indent = None
+
+    def redact_line(self, line: str) -> str:
+        ending = ""
+        if line.endswith("\r\n"):
+            ending = "\r\n"
+            body = line[:-2]
+        elif line.endswith("\n"):
+            ending = "\n"
+            body = line[:-1]
+        else:
+            body = line
+
+        if self._in_pem:
+            if _PEM_END.search(body):
+                self._in_pem = False
+            return ""
+
+        if _PEM_BEGIN.search(body):
+            if not _PEM_END.search(body):
+                self._in_pem = True
+            return "[REDACTED PEM PRIVATE KEY]" + ending
+
+        if self._yaml_block_indent is not None:
+            if not body.strip():
+                return ending
+            indent = len(body) - len(body.lstrip(" "))
+            if indent > self._yaml_block_indent:
+                return (" " * indent) + "[REDACTED]" + ending
+            self._yaml_block_indent = None
+
+        yaml_match = _YAML_BLOCK_KEY.match(body)
+        if yaml_match:
+            self._yaml_block_indent = len(yaml_match.group(1))
+            return f"{yaml_match.group(1)}{yaml_match.group(2)}: [REDACTED]" + ending
+
+        out = body
+        out = _AUTH_HEADER.sub(r"\1[REDACTED]", out)
+        out = _BEARER_TOKEN.sub(r"\1[REDACTED]", out)
+        out = _URL_CREDS.sub(r"\1[REDACTED]\3", out)
+        out = _JSON_SECRET.sub(r"\1[REDACTED]\4", out)
+        out = _CLI_SECRET_EQ.sub(r"\1[REDACTED]", out)
+        out = _CLI_SECRET_SP.sub(r"\1[REDACTED]", out)
+        out = _SHORT_MYSQL_P.sub(r"\1[REDACTED]", out)
+        out = _KV_SECRET.sub(self._replace_kv, out)
+        return out + ending
+
+    @staticmethod
+    def _replace_kv(match) -> str:
+        prefix, key, sep, val = match.groups()
+        # Preserve Ansible's own censored markers and empty/mapping markers.
+        stripped = val.strip().strip("'\"")
+        if not stripped or stripped in ("{", "}", "[", "]", "null", "None", "true", "false", "True", "False"):
+            return match.group(0)
+        if "censored" in stripped.lower():
+            return match.group(0)
+        return f"{prefix}{key}{sep}[REDACTED]"
+
+
+def redact_text(text: str) -> str:
+    redactor = LogRedactor()
+    return "".join(redactor.redact_line(line) for line in text.splitlines(keepends=True))
+
+
+def parse_request(data: bytes, expected_id: str, now: float, max_age: int) -> dict:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Rejected("request is not UTF-8")
+    try:
+        request = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_reject_constant)
+    except Rejected:
+        raise
+    except ValueError:
+        raise Rejected("request is not valid JSON")
+    if not isinstance(request, dict):
+        raise Rejected("request must be a JSON object")
+
+    is_v2 = "schema_version" in request or "job_id" in request
+    if is_v2:
+        extra = sorted(set(request) - REQUEST_V2_KEYS)
+        if extra:
+            raise Rejected(f"request has unexpected keys: {', '.join(extra)}")
+        schema_version = request.get("schema_version")
+        if isinstance(schema_version, bool) or schema_version != 2:
+            raise Rejected("request schema_version must be 2")
+        for req_key in ("request_id", "requested_at", "job_id"):
+            if req_key not in request:
+                raise Rejected(f"request is missing keys: {req_key}")
+        job_id = request["job_id"]
+        if not isinstance(job_id, str) or job_id not in JOB_ALLOWLIST:
+            raise Rejected(f"job_id {job_id!r} is not in the runner allowlist")
+        params = request.get("params", {})
+        if not isinstance(params, dict):
+            raise Rejected("params must be a JSON object")
+        allowed_params = JOB_ALLOWLIST[job_id]["allowed_params"]
+        bad_params = sorted(set(params) - allowed_params)
+        if bad_params:
+            raise Rejected(f"params has unexpected keys: {', '.join(bad_params)}")
+    else:
+        _check_keys(request, REQUEST_KEYS, "request")
+        schema_version = 1
+        job_id = "install-cluster"
+        params = {}
+
+    request_id = request["request_id"]
+    if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
+        raise Rejected("request_id must be 8-64 letters, digits, or dashes")
+    if request_id != expected_id:
+        raise Rejected("request_id does not match the file name")
+    stamp = request["requested_at"]
+    if not isinstance(stamp, str) or not TIMESTAMP.fullmatch(stamp):
+        raise Rejected("requested_at must be a UTC timestamp like 2026-12-09T20:30:00Z")
+    try:
+        when = _dt.datetime.strptime(stamp.rstrip("Z").split(".")[0], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        raise Rejected("requested_at is not a real date and time")
+    when = when.replace(tzinfo=_dt.timezone.utc).timestamp()
+    if when > now + 60:
+        raise Rejected("requested_at is in the future")
+    if now - when > max_age:
+        raise Rejected(f"request is older than {max_age} seconds; press Install again")
+
+    job = JOB_ALLOWLIST[job_id]
+    if job["needs_files"]:
+        if "files" not in request:
+            raise Rejected("request is missing keys: files")
+        files = request["files"]
+        _check_keys(files, FILE_KEYS, "files")
+        for name in sorted(FILE_KEYS):
+            entry = files[name]
+            _check_keys(entry, FILE_ENTRY_KEYS, f"files.{name}")
+            path = entry["path"]
+            digest = entry["sha256"]
+            if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+                raise Rejected(f"files.{name}.sha256 must be 64 lowercase hex digits")
+            if not isinstance(path, str):
+                raise Rejected(f"files.{name}.path must be a string")
+            parts = split_relative(path, f"files.{name}.path")
+            if parts[-1] not in FILE_NAMES[name]:
+                allowed = " or ".join(sorted(FILE_NAMES[name]))
+                raise Rejected(f"files.{name}.path must name {allowed}")
+    else:
+        files = request.get("files", {})
+        if not isinstance(files, dict) or files:
+            raise Rejected(f"job {job_id} does not accept input files")
+
+    return {
+        "schema_version": schema_version,
+        "request_id": request_id,
+        "requested_at": stamp,
+        "job_id": job_id,
+        "step_id": job["step_id"],
+        "params": params,
+        "files": files,
+    }
+
+
+def split_relative(path: str, where: str) -> list:
+    if not path or path.startswith("/") or "\\" in path or "\x00" in path:
+        raise Rejected(f"{where} must be a relative path inside the workspace")
+    parts = path.split("/")
+    if len(parts) > MAX_PATH_DEPTH:
+        raise Rejected(f"{where} is too deep")
+    for part in parts:
+        if part in ("", ".", ".."):
+            raise Rejected(f"{where} may not contain '.', '..', or empty parts")
+        if not PATH_PART.fullmatch(part):
+            raise Rejected(f"{where} has a part with characters outside A-Z a-z 0-9 . _ -")
+    return parts
+
+
+def read_workspace_file(workspace_fd: int, parts: list, ui_uid: int, where: str) -> bytes:
+    """Open a file under the workspace one part at a time with
+    O_NOFOLLOW, so no symlink anywhere on the path is followed."""
+    fds = []
+    current = workspace_fd
+    try:
+        for part in parts[:-1]:
+            try:
+                current = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            except OSError as error:
+                if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise Rejected(f"{where}: {part} is a symlink or not a directory")
+                raise Rejected(f"{where}: {part} does not exist")
+            fds.append(current)
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=current)
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise Rejected(f"{where} is a symlink")
+            raise Rejected(f"{where} does not exist")
+        fds.append(fd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Rejected(f"{where} is not a regular file")
+        if st.st_nlink != 1:
+            raise Rejected(f"{where} has more than one hard link")
+        if st.st_uid != ui_uid:
+            raise Rejected(f"{where} is not owned by the UI uid {ui_uid}")
+        if st.st_size > MAX_FILE_BYTES:
+            raise Rejected(f"{where} is larger than {MAX_FILE_BYTES} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_FILE_BYTES:
+                raise Rejected(f"{where} is larger than {MAX_FILE_BYTES} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        for item in fds:
+            os.close(item)
+
+
+def read_request_file(requests_fd: int, name: str, ui_uid: int) -> bytes:
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=requests_fd)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise Rejected("request file is a symlink")
+        raise Rejected("request file cannot be opened")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Rejected("request file is not a regular file")
+        if st.st_uid != ui_uid:
+            raise Rejected(f"request file is not owned by the UI uid {ui_uid}")
+        if st.st_nlink != 1:
+            raise Rejected("request file has more than one hard link")
+        data = os.read(fd, MAX_REQUEST_BYTES + 1)
+        if len(data) > MAX_REQUEST_BYTES:
+            raise Rejected(f"request file is larger than {MAX_REQUEST_BYTES} bytes")
+        return data
+    finally:
+        os.close(fd)
+
+
+# --- the runner -------------------------------------------------------
+
+class Runner:
+    def __init__(self, config: dict, owner: int, pass_file: str = VAULT_PASS_FILE, check_fs: bool = True):
+        self.config = config
+        self.owner = owner
+        self.marked_by_us = False
+        self.pass_file = pass_file
+        self.check_fs = check_fs
+        self.ui_uid = int(config["OCP_INSTALL_UI_UID"])
+        self.workspace = config["OCP_INSTALL_WORKSPACE"]
+
+    def open_layout(self) -> None:
+        self.workspace_fd = open_dir(self.workspace)
+        self.runner_fd = ensure_owned_dir(self.workspace_fd, RUNNER_DIR, self.owner, 0o755)
+        self.sub = {
+            name: ensure_owned_dir(self.runner_fd, name, self.owner, 0o755)
+            for name in RUNNER_SUBDIRS
+        }
+        self.state_fd = ensure_state_dir(self.config["OCP_INSTALL_STATE_DIR"], self.owner)
+        os.close(ensure_owned_dir(self.state_fd, "home", self.owner, 0o700))
+        self.home = os.path.join(self.config["OCP_INSTALL_STATE_DIR"], "home")
+        try:
+            self.requests_fd = os.open(
+                REQUESTS_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.workspace_fd
+            )
+        except FileNotFoundError:
+            self.requests_fd = None
+
+    def pending(self) -> list:
+        if self.requests_fd is None:
+            return []
+        names = []
+        for entry in os.scandir(self.requests_fd):
+            if entry.name.startswith(".") or not entry.name.endswith(".json"):
+                continue
+            try:
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+            except OSError:
+                continue
+            names.append((mtime, entry.name))
+        return [name for _, name in sorted(names)]
+
+    def check_unlocked(self) -> None:
+        problem = password_file_problem(self.pass_file, self.owner, time.time(), self.check_fs)
+        if problem:
+            raise Rejected(problem[1], code=problem[0])
+
+    def mark_play(self) -> None:
+        # O_EXCL: if a marker is already there, a killed earlier run left it.
+        # Do not take it over, so unmark_play cannot remove it.
+        try:
+            fd = os.open(PLAY_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                         dir_fd=self.state_fd)
+        except FileExistsError:
+            return
+        self.marked_by_us = True
+        os.close(fd)
+
+    def unmark_play(self) -> None:
+        """Drop the marker without touching the unlock file: no play ran.
+        Only a marker this request wrote. A marker left by a killed earlier
+        run stays, so the backstop (scrub) still removes that run's
+        password."""
+        if not getattr(self, "marked_by_us", False):
+            return
+        self.marked_by_us = False
+        try:
+            os.unlink(PLAY_MARKER, dir_fd=self.state_fd)
+        except FileNotFoundError:
+            pass
+
+    def scrub(self) -> None:
+        """End of every play: remove the password file, then the marker."""
+        try:
+            shred_file(self.pass_file)
+        finally:
+            try:
+                os.unlink(PLAY_MARKER, dir_fd=self.state_fd)
+            except FileNotFoundError:
+                pass
+
+    def status(self, request_id: str, **fields) -> None:
+        now = utc_now()
+        body = {
+            "schema_version": 1,
+            "request_id": request_id,
+            "log_path": f"{RUNNER_DIR}/logs/{request_id}.log",
+            "redacted_log_path": f"{RUNNER_DIR}/logs/{request_id}.redacted.log",
+            "updated_at": now,
+        }
+        body.update(fields)
+        data = (json.dumps(body, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        write_atomic(self.sub["status"], f"{request_id}.json", data, STATUS_MODE)
+
+    def _open_log_file(self, filename: str, mode: int) -> int:
+        fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_APPEND,
+                     mode, dir_fd=self.sub["logs"])
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != self.owner:
+                raise OSError(errno.EPERM, "the run log is not a root-owned regular file with one link")
+            os.fchmod(fd, mode)
+        except OSError:
+            os.close(fd)
+            raise
+        return fd
+
+    def open_run_log(self, stem: str) -> int:
+        return self._open_log_file(f"{stem}.log", LOG_MODE)
+
+    def open_redacted_log(self, stem: str) -> int:
+        return self._open_log_file(f"{stem}.redacted.log", REDACTED_LOG_MODE)
+
+    def job_enabled(self, job_id: str) -> bool:
+        flag = JOB_ALLOWLIST[job_id]["flag"]
+        val = self.config[flag]
+        if job_id == "install-cluster" and val == "":
+            return enabled(self.config)
+        return val == "1"
+
+    def resolve_playbook(self, job_id: str) -> str:
+        if job_id == "install-cluster":
+            playbook = self.config["OCP_INSTALL_PLAYBOOK"]
+        else:
+            base = os.path.realpath(self.config["OCP_INSTALL_PLAYBOOK_DIR"])
+            candidate = os.path.join(base, JOB_ALLOWLIST[job_id]["playbook"])
+            playbook = os.path.realpath(candidate)
+            if not (playbook == base or playbook.startswith(base + os.sep)):
+                raise Rejected(f"the playbook for job {job_id} resolves outside OCP_INSTALL_PLAYBOOK_DIR")
+        try:
+            st = os.stat(playbook)
+        except OSError:
+            raise Rejected(f"the install play {playbook} is not on this host")
+        if not stat.S_ISREG(st.st_mode):
+            raise Rejected(f"the install play {playbook} is not a regular file")
+        if not _owner_ok(st, self.owner):
+            raise Rejected(f"the install play {playbook} must be owned by uid {self.owner} and not group or world writable")
+        return playbook
+
+    def check_order(self, job_id: str) -> None:
+        if self.config["OCP_JOB_ENFORCE_ORDER"] != "1":
+            return
+        prereq = JOB_ALLOWLIST[job_id]["prereq_step"]
+        if not prereq:
+            return
+        for entry in os.scandir(self.sub["status"]):
+            if entry.name.startswith(".") or not entry.name.endswith(".json"):
+                continue
+            try:
+                fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self.sub["status"])
+                try:
+                    body = json.loads(os.read(fd, MAX_REQUEST_BYTES).decode("utf-8"))
+                finally:
+                    os.close(fd)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(body, dict) or body.get("state") != "succeeded":
+                continue
+            step = body.get("step_id")
+            if step == prereq or (prereq == "03" and step is None):
+                return
+        raise Rejected(f"job {job_id} (step {JOB_ALLOWLIST[job_id]['step_id']}) requires a succeeded step {prereq} run first")
+
+    def retire(self, name: str, request_id: str, outcome: str) -> None:
+        target = f"{request_id}.json"
+        try:
+            os.stat(target, dir_fd=self.sub[outcome], follow_symlinks=False)
+            target = f"{request_id}.{uuid.uuid4().hex[:8]}.json"
+        except FileNotFoundError:
+            pass
+        try:
+            os.rename(name, target, src_dir_fd=self.requests_fd, dst_dir_fd=self.sub[outcome])
+        except OSError as error:
+            log(f"could not move request {name} to {outcome}/ ({errno.errorcode.get(error.errno, error.errno)})")
+
+    def seen_before(self, request_id: str) -> bool:
+        for outcome in ("done", "failed"):
+            try:
+                os.stat(f"{request_id}.json", dir_fd=self.sub[outcome], follow_symlinks=False)
+                return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    def reject(self, name: str, reason: str, code: str = None) -> None:
+        stem = name[: -len(".json")]
+        request_id = stem if REQUEST_ID.fullmatch(stem) else f"invalid-{uuid.uuid4().hex[:12]}"
+        log(f"rejected request {request_id}: {reason}")
+        if not self.seen_before(request_id):
+            extra = {"code": code} if code else {}
+            self.status(request_id, state="rejected", message=reason, exit_code=None,
+                        received_at=utc_now(), finished_at=utc_now(), log_path=None, **extra)
+        self.retire(name, request_id, "failed")
+
+    def verify(self, request: dict) -> dict:
+        """Re-read each file under the workspace and check its sha256.
+        Returns the verified bytes; only these bytes are staged."""
+        blobs = {}
+        for key in sorted(FILE_KEYS):
+            entry = request["files"][key]
+            parts = split_relative(entry["path"], f"files.{key}.path")
+            data = read_workspace_file(self.workspace_fd, parts, self.ui_uid, f"files.{key}")
+            digest = hashlib.sha256(data).hexdigest()
+            if not hmac.compare_digest(digest, entry["sha256"]):
+                raise Rejected(f"files.{key} sha256 does not match the request; the file changed after the UI checked it")
+            blobs[key] = data
+        return blobs
+
+    def stage(self, request_id: str, blobs: dict) -> str:
+        """Copy the verified bytes to a root-only run directory (0700,
+        files 0600). The play reads only that copy, so a change the UI
+        makes after the check cannot reach it."""
+        runs_fd = ensure_owned_dir(self.state_fd, "runs", self.owner, 0o700)
+        try:
+            run_fd = ensure_owned_dir(runs_fd, request_id, self.owner, 0o700)
+        finally:
+            os.close(runs_fd)
+        try:
+            for key, data in blobs.items():
+                write_atomic(run_fd, STAGED_NAMES[key], data, 0o600)
+            run_dir = os.path.join(self.config["OCP_INSTALL_STATE_DIR"], "runs", request_id)
+            if blobs:
+                extra = {
+                    "ocp_cluster_install_request_id": request_id,
+                    "ocp_cluster_install_source_dir": run_dir,
+                    "ocp_cluster_agent_iso_source_dir": run_dir,
+                    "ocp_cluster_install_node_inventory_file": os.path.join(run_dir, STAGED_NAMES["inventory"]),
+                }
+                write_atomic(run_fd, "extra-vars.json", (json.dumps(extra, indent=2) + "\n").encode(), 0o600)
+        finally:
+            os.close(run_fd)
+        return run_dir
+
+    def unstage(self, request_id: str) -> None:
+        """Remove the staged copies. install-config.yaml holds the pull
+        secret, so it is not kept after the play is done with it."""
+        try:
+            runs_fd = os.open("runs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.state_fd)
+        except FileNotFoundError:
+            return
+        try:
+            run_fd = os.open(request_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=runs_fd)
+            try:
+                for entry in os.scandir(run_fd):
+                    os.unlink(entry.name, dir_fd=run_fd)
+            finally:
+                os.close(run_fd)
+            os.rmdir(request_id, dir_fd=runs_fd)
+        except FileNotFoundError:
+            pass
+        finally:
+            os.close(runs_fd)
+
+    def child_env(self) -> dict:
+        # A fixed environment. Nothing from the caller is passed on, so no
+        # SITE_VAULT_* variable or password can reach the play this way.
+        return {
+            "PATH": CHILD_PATH,
+            # The unit sets ProtectHome=yes, so /root is not visible. Ansible
+            # and openshift-install keep their temp and cache files here.
+            "HOME": self.home,
+            "ANSIBLE_LOCAL_TEMP": os.path.join(self.home, ".ansible", "tmp"),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "TMPDIR": "/var/tmp",
+            "ANSIBLE_CONFIG": self.config["OCP_INSTALL_ANSIBLE_CONFIG"],
+            "ANSIBLE_COLLECTIONS_PATH": self.config["OCP_INSTALL_COLLECTIONS_PATH"],
+            "ANSIBLE_REMOTE_TEMP": "/var/tmp/edge-ansible",
+            "ANSIBLE_NOCOLOR": "1",
+            "ANSIBLE_FORCE_COLOR": "0",
+            "ANSIBLE_DISPLAY_ARGS_TO_STDOUT": "0",
+            "PYTHONUNBUFFERED": "1",
+        }
+
+    def vault_available(self) -> bool:
+        """Ask the vault helper for the password with no terminal and throw
+        the answer away. Only the exit code is used."""
+        if self.config["OCP_INSTALL_VAULT_PRECHECK"] != "1":
+            return True
+        try:
+            result = subprocess.run(
+                [self.config["OCP_INSTALL_VAULT_ID"], "--vault-id", "edge"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=self.child_env(), start_new_session=True, timeout=30, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0
+
+    @staticmethod
+    def _write_all(fd: int, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+
+    def _emit_log_line(self, log_fd: int, redacted_fd: int, redactor: LogRedactor, raw_line: bytes) -> None:
+        self._write_all(log_fd, raw_line)
+        text = raw_line.decode("utf-8", errors="replace")
+        redacted = redactor.redact_line(text)
+        if redacted:
+            self._write_all(redacted_fd, redacted.encode("utf-8"))
+
+    def run_play(
+        self,
+        request_id: str,
+        run_dir: str,
+        log_fd: int,
+        redacted_fd: int,
+        playbook: str,
+        job: dict,
+        heartbeat_cb=None,
+    ) -> int:
+        command = [
+            self.config["OCP_INSTALL_ANSIBLE_PLAYBOOK"],
+            "-c", "local",
+            "-i", self.config["OCP_INSTALL_INVENTORY"],
+            playbook,
+        ]
+        if job["needs_vault"]:
+            command.extend(["--vault-id", f"edge@{self.config['OCP_INSTALL_VAULT_ID']}"])
+        if job["needs_files"]:
+            command.extend(["-e", f"@{run_dir}/extra-vars.json"])
+
+        redactor = LogRedactor()
+        header = (
+            f"{utc_now()} runner: starting request {request_id}\n"
+            f"{utc_now()} runner: {' '.join(command)}\n"
+        )
+        for line in header.splitlines(keepends=True):
+            self._emit_log_line(log_fd, redacted_fd, redactor, line.encode("utf-8"))
+
+        read_fd, write_fd = os.pipe()
+        try:
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=write_fd, stderr=write_fd,
+                env=self.child_env(), cwd=run_dir, start_new_session=True, close_fds=True,
+            )
+        except BaseException:
+            os.close(read_fd)
+            os.close(write_fd)
+            raise
+        os.close(write_fd)
+
+        timeout = int(self.config["OCP_INSTALL_TIMEOUT"])
+        deadline = time.monotonic() + timeout
+        last_heartbeat = time.monotonic()
+        buf = b""
+        try:
+            while True:
+                now = time.monotonic()
+                remaining = deadline - now
+                if remaining <= 0:
+                    return self._stop_after_timeout(process, log_fd, redacted_fd, redactor)
+                if heartbeat_cb is not None and (now - last_heartbeat) >= HEARTBEAT_INTERVAL_SECONDS:
+                    heartbeat_cb()
+                    last_heartbeat = now
+                wait_for = min(remaining, 1.0)
+                ready, _, _ = select.select([read_fd], [], [], wait_for)
+                if ready:
+                    chunk = os.read(read_fd, 65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        raw_line, buf = buf.split(b"\n", 1)
+                        self._emit_log_line(log_fd, redacted_fd, redactor, raw_line + b"\n")
+                elif process.poll() is not None:
+                    # Drain any remaining bytes after exit.
+                    while True:
+                        r2, _, _ = select.select([read_fd], [], [], 0)
+                        if not r2:
+                            break
+                        chunk = os.read(read_fd, 65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    break
+            if buf:
+                self._emit_log_line(log_fd, redacted_fd, redactor, buf)
+            return process.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except BaseException as error:
+            if not isinstance(error, subprocess.TimeoutExpired):
+                # SIGTERM from systemd or Ctrl-C: do not leave the play running.
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                raise
+            return self._stop_after_timeout(process, log_fd, redacted_fd, redactor)
+        finally:
+            os.close(read_fd)
+
+    def _stop_after_timeout(self, process, log_fd: int, redacted_fd: int, redactor: LogRedactor) -> int:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        self._emit_log_line(log_fd, redacted_fd, redactor, f"{utc_now()} runner: timed out\n".encode("utf-8"))
+        return 124
+
+    def handle(self, name: str) -> bool:
+        """Process one request. Returns True when a play was started."""
+        stem = name[: -len(".json")]
+        try:
+            if not REQUEST_ID.fullmatch(stem):
+                raise Rejected("request file name must be <request_id>.json")
+            if self.seen_before(stem):
+                raise Rejected("this request id was already processed")
+            data = read_request_file(self.requests_fd, name, self.ui_uid)
+            request = parse_request(data, stem, time.time(), int(self.config["OCP_INSTALL_REQUEST_MAX_AGE"]))
+            received = utc_now()
+            job_id = request["job_id"]
+            job = JOB_ALLOWLIST[job_id]
+            if not self.job_enabled(job_id):
+                raise Rejected(f"job {job_id} is disabled in {DEFAULT_CONFIG} ({job['flag']}=0)")
+            self.check_order(job_id)
+            blobs = self.verify(request) if job["needs_files"] else {}
+            playbook = self.resolve_playbook(job_id)
+            if job["needs_unlock"]:
+                # From here on the expiry timer and scrub must treat the unlock
+                # as in use, so mark before looking at the unlock file.
+                self.mark_play()
+                self.check_unlocked()
+            if job["needs_vault"] and not self.vault_available():
+                raise Rejected(
+                    "the vault-id client could not give the unlocked password; "
+                    f"remove {self.pass_file}, run '{UNLOCK_COMMAND}' again, and press Install again",
+                    code="unlock-unusable")
+            run_dir = self.stage(stem, blobs)
+        except Rejected as error:
+            self.unmark_play()
+            self.reject(name, str(error), error.code)
+            return False
+        except OSError as error:
+            self.unmark_play()
+            self.reject(name, f"could not read the request ({errno.errorcode.get(error.errno, error.errno)})")
+            return False
+
+        hashes = {key: request["files"][key]["sha256"] for key in sorted(request["files"])}
+        started = utc_now()
+        step_id = job["step_id"]
+
+        def write_running_status() -> None:
+            self.status(
+                stem, state="running", message="The install play is running.", exit_code=None,
+                job_id=job_id, step_id=step_id, heartbeat_at=utc_now(),
+                requested_at=request["requested_at"], received_at=received, started_at=started,
+                finished_at=None, files=hashes,
+            )
+
+        write_running_status()
+        # No O_EXCL: a leftover log from an interrupted run is appended to.
+        # 0600 root for raw log; 0644 for redacted UI-readable log.
+        log_fd = None
+        redacted_fd = None
+        try:
+            log_fd = self.open_run_log(stem)
+            redacted_fd = self.open_redacted_log(stem)
+        except OSError as error:
+            if log_fd is not None:
+                os.close(log_fd)
+            if redacted_fd is not None:
+                os.close(redacted_fd)
+            log(f"could not open the log for request {stem} ({errno.errorcode.get(error.errno, error.errno)})")
+            self.status(stem, state="failed",
+                        message="The runner could not open the run log. Nothing was run. Press Install again.",
+                        exit_code=None, job_id=job_id, step_id=step_id, heartbeat_at=utc_now(),
+                        requested_at=request["requested_at"], received_at=received,
+                        started_at=started, finished_at=utc_now(), files=hashes,
+                        log_path=None, redacted_log_path=None)
+            self.unstage(stem)
+            self.retire(name, stem, "failed")
+            self.unmark_play()
+            return False
+        try:
+            rc = self.run_play(stem, run_dir, log_fd, redacted_fd, playbook, job, heartbeat_cb=write_running_status)
+            fin = f"{utc_now()} runner: finished with exit code {rc}\n".encode("utf-8")
+            self._write_all(log_fd, fin)
+            self._write_all(redacted_fd, fin)
+        finally:
+            os.close(log_fd)
+            os.close(redacted_fd)
+            self.unstage(stem)
+            # Success, failure, timeout, or a kill: the password goes if unlock was used.
+            if job["needs_unlock"]:
+                self.scrub()
+        outcome = "done" if rc == 0 else "failed"
+        now_done = utc_now()
+        self.status(stem, state="succeeded" if rc == 0 else "failed",
+                    message="The install play finished." if rc == 0 else "The install play failed. Read the log.",
+                    exit_code=rc, job_id=job_id, step_id=step_id, heartbeat_at=now_done,
+                    requested_at=request["requested_at"], received_at=received,
+                    started_at=started, finished_at=now_done, files=hashes)
+        self.retire(name, stem, outcome)
+        return True
+
+    def close_stale_runs(self) -> None:
+        """We hold the lock, so no play is running. A status still saying
+        "running" is from a runner that was killed or a reboot."""
+        for entry in os.scandir(self.sub["status"]):
+            if entry.name.startswith(".") or not entry.name.endswith(".json"):
+                continue
+            try:
+                fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self.sub["status"])
+                try:
+                    body = json.loads(os.read(fd, MAX_REQUEST_BYTES).decode("utf-8"))
+                finally:
+                    os.close(fd)
+            except (OSError, ValueError):
+                continue
+            if isinstance(body, dict) and body.get("state") == "running":
+                body.pop("updated_at", None)
+                request_id = body.pop("request_id", entry.name[:-5])
+                body.pop("schema_version", None)
+                body.update(state="failed", exit_code=None, finished_at=utc_now(),
+                            message="The runner stopped before the play finished (reboot or kill). Press Install again.")
+                self.status(request_id, **body)
+                self.unstage(request_id)
+                # Also retire the request itself, so it is never run again.
+                if (self.requests_fd is not None and REQUEST_ID.fullmatch(request_id)
+                        and entry.name == f"{request_id}.json"):
+                    try:
+                        os.stat(entry.name, dir_fd=self.requests_fd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    self.retire(entry.name, request_id, "failed")
+
+    def run(self) -> int:
+        self.open_layout()
+        self.close_stale_runs()
+        names = self.pending()
+        ran = False
+        while names:
+            name = names.pop(0)
+            if ran:
+                self.reject(name, "another install was running when this request arrived; press Install again")
+                continue
+            ran = self.handle(name)
+            if ran:
+                names = self.pending()
+        return 0
+
+
+def _terminate(signum, frame):
+    # Let the finally blocks run (they remove the unlock file).
+    raise SystemExit(128 + signum)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "unlock", "expire", "scrub"],
+                        help="run (default): handle queued requests. unlock: prompt for the shared "
+                             "password and write /run/site-vault.pass. expire and scrub are run by systemd.")
+    parser.add_argument("--config", default=DEFAULT_CONFIG, help="root-owned KEY=VALUE file")
+    # Test-only. Lets the tests run as a normal user, with a scratch pass file
+    # and fake systemd tools. The service unit never passes them.
+    parser.add_argument("--allow-non-root", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--pass-file", default=None, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.pass_file and not args.allow_non_root:
+        log("--pass-file is a test option")
+        return 1
+    owner = os.geteuid()
+    if args.command == "unlock":
+        return cmd_unlock(args, owner)
+    if owner != 0 and not args.allow_non_root:
+        log("must run as root")
+        return 1
+    if args.command == "expire":
+        return cmd_expire(args, owner)
+    if args.command == "scrub":
+        return cmd_scrub(args, owner)
+    pass_file = args.pass_file or VAULT_PASS_FILE
+    try:
+        config = load_config(args.config, owner)
+    except ConfigError as error:
+        log(f"config is not safe, so the runner is off: {error}")
+        return 0
+    if not enabled(config):
+        log("OCP_INSTALL_ENABLED is not 1, so nothing was done")
+        return 0
+    signal.signal(signal.SIGTERM, _terminate)
+    lock_fd = None
+    try:
+        state_fd = ensure_state_dir(config["OCP_INSTALL_STATE_DIR"], owner)
+        lock_fd = os.open("runner.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=state_fd)
+        os.close(state_fd)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another runner holds the lock; it will handle the queue")
+            return 0
+        return Runner(config, owner, pass_file, check_fs=not args.allow_non_root).run()
+    except ConfigError as error:
+        log(f"workspace layout is not safe: {error}")
+        return 2
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

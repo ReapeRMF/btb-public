@@ -1,0 +1,8 @@
+- name: Set client configuration
+  ansible.builtin.yum_repository:
+    name: "{{ ocp_infra_yum_repository_name }}"
+    description: "{{ ocp_infra_yum_repository_description }}"
+    baseurl: "{{ ocp_infra_yum_repository_baseurl }}"
+    enabled: "{{ ocp_infra_yum_repository_enabled }}"
+    gpgcheck: "{{ ocp_infra_yum_repository_gpgcheck }}"
+    gpgkey: "{{ ocp_infra_yum_repository_gpgkey }}"

@@ -1,0 +1,3 @@
+- name: Update system CA trust
+  ansible.builtin.command:
+    cmd: update-ca-trust extract

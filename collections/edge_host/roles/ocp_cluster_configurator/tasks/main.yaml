@@ -1,0 +1,15 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+# The enable flag is checked here, so include_role, a play role list and a
+# standalone play behave the same way (same pattern as ocp_cluster_admin_user).
+- name: Report that the configurator role is switched off
+  ansible.builtin.debug:
+    msg: >-
+      ocp_cluster_configurator_enabled is false, so the configurator is not
+      installed or changed. Set it to true to install it.
+  when: not (ocp_cluster_configurator_enabled | bool)
+
+- name: Install Configurator
+  ansible.builtin.include_tasks: install-configurator.yaml
+  when: ocp_cluster_configurator_enabled | bool

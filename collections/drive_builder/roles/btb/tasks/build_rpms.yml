@@ -1,0 +1,36 @@
+---
+# Places the Ansible tree on the stage. Does not build RPMs.
+
+- name: Require the Ansible source tree
+  ansible.builtin.stat:
+    path: "{{ ansible_src }}/roles"
+  register: btb_ansible_roles
+
+- name: Stop when the Ansible tree is missing
+  ansible.builtin.assert:
+    that:
+      - btb_ansible_roles.stat.exists
+      - btb_ansible_roles.stat.isdir
+    fail_msg: "{{ ansible_src }} has no roles directory. Set ansible_src."
+
+- name: Create the stage directory
+  ansible.builtin.file:
+    path: "{{ drive_stage }}"
+    state: directory
+    mode: "0755"
+
+- name: Copy roles, plays, and templates onto the stage
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/stage-ansible.sh"
+      - "{{ ansible_src }}"
+      - "{{ drive_stage }}/ansible"
+  register: btb_stage_ansible
+  changed_when: btb_stage_ansible.rc == 0
+
+- name: Copy the UI deploy script
+  ansible.builtin.copy:
+    src: "{{ airgap_ui_src }}/airgap-deploy-bundle.sh"
+    dest: "{{ drive_stage }}/html/pub/images/ui/airgap-deploy-bundle.sh"
+    mode: "0755"

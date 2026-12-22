@@ -1,0 +1,18 @@
+# Deploys the iPXE boot menu. The play must become when the
+# destination is the host document root. A new file under that
+# root does not need an httpd restart.
+
+- name: Ensure the iPXE HTTP directory exists
+  ansible.builtin.file:
+    path: "{{ pxe_ipxe_http_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Deploy the iPXE boot menu
+  # Check mode does not create the directory above. Template refuses
+  # a missing destination directory. A real run creates it first.
+  when: not ansible_check_mode or pxe_ipxe_http_dir is directory
+  ansible.builtin.template:
+    src: ipxe/boot.ipxe.j2
+    dest: "{{ pxe_ipxe_menu_path }}"
+    mode: "0644"

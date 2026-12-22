@@ -1,0 +1,27 @@
+[Unit]
+Description=Containerized BIND
+After=network-online.target{% if _ocp_infra_dns_runtime_user | default('') | length > 0 %} user@{{ _ocp_infra_dns_runtime_uid }}.service{% endif %}
+
+Wants=network-online.target{% if _ocp_infra_dns_runtime_user | default('') | length > 0 %} user@{{ _ocp_infra_dns_runtime_uid }}.service{% endif %}
+
+
+[Service]
+Type=simple
+{% if _ocp_infra_dns_runtime_user | default('') | length > 0 %}
+User={{ _ocp_infra_dns_runtime_user }}
+Group={{ _ocp_infra_dns_runtime_user }}
+Delegate=yes
+Environment=HOME={{ _ocp_infra_dns_runtime_home }}
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+ExecStartPre=+/usr/bin/install -d -m 0700 -o {{ _ocp_infra_dns_runtime_user }} -g {{ _ocp_infra_dns_runtime_user }} /run/user/%U
+{% endif %}
+ExecStartPre=-/usr/bin/podman rm --force --ignore named-chroot
+ExecStart=/usr/bin/podman run --rm --name named-chroot --pull=never {% if _ocp_infra_dns_runtime_user | default('') | length > 0 %}--userns=keep-id {% endif %}--network host --security-opt label=disable --tmpfs /run:rw,nosuid,size=16m --volume /var/named/chroot/etc:/etc/named:ro --volume /var/named/chroot/var/named:/var/named --volume /var/named/chroot/var/log/named:/var/log/named {{ _ocp_infra_dns_bind_image }}{% if _ocp_infra_dns_runtime_user | default('') | length > 0 %} /bin/bash -c 'mkdir -p /run/named && exec /usr/sbin/named -g -c /etc/named/named.conf'{% endif %}
+ExecReload=/usr/bin/podman kill --signal HUP named-chroot
+ExecStop=/usr/bin/podman stop --ignore --time 10 named-chroot
+ExecStopPost=-/usr/bin/podman rm --force --ignore named-chroot
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

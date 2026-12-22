@@ -1,0 +1,5 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Deploy OCP Installer(s)
+  import_tasks: ocp-installer.yaml

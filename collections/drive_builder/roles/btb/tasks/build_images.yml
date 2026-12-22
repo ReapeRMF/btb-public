@@ -1,0 +1,231 @@
+---
+# Builds the images this project authors.
+
+- name: Resolve the auth file and vault the drive copy
+  ansible.builtin.include_tasks: resolve_auth.yml
+
+- name: Require the UI and Ansible source trees
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  register: btb_source
+  loop: >-
+    {{
+      (
+        [
+          airgap_ui_src ~ '/airgap-build-bundle.sh',
+          airgap_ui_src ~ '/Containerfile.airgap',
+        ]
+        if (ocp_metal_ui_enabled | bool)
+        else []
+      ) + (
+        [
+          ansible_src ~ '/roles/hw_collector/files/collector.py',
+          ansible_src ~ '/roles/hw_collector/files/hw-interrogator-entrypoint.sh',
+          btb_root ~ '/build/hw-interrogator/Containerfile',
+          btb_root ~ '/build/ipa-builder/Containerfile',
+        ]
+        if (hw_collector_enabled | bool)
+        else []
+      ) + [
+        btb_root ~ '/build/services/seed_build-services.sh',
+      ]
+    }}
+
+- name: Stop when a build source is missing
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+    fail_msg: "{{ item.stat.path }} is missing. Set airgap_ui_src or ansible_src."
+  loop: "{{ btb_source.results }}"
+
+- name: Create the stage directory
+  ansible.builtin.file:
+    path: "{{ drive_stage }}"
+    state: directory
+    mode: "0755"
+
+- name: Check the saved airgap UI image
+  ansible.builtin.include_tasks: archive_ready.yml
+  vars:
+    archive_list:
+      - html/pub/images/ui/ocp-metal-ui-engine-bundle.tar
+    archive_inputs: "{{ btb_build_inputs_ui }}"
+  when: ocp_metal_ui_enabled | bool
+
+- name: Remember whether the airgap UI image is current
+  ansible.builtin.set_fact:
+    btb_ui_ready: "{{ btb_archive_ready }}"
+  when: ocp_metal_ui_enabled | bool
+
+# airgap-build-bundle.sh lives in the airgap-ui repo and is given a vault
+# password file, so its task stays no_log. Its output is copied to a 0600
+# log instead, so the build can be followed and a failure read there.
+- name: Say where the airgap UI build output goes
+  ansible.builtin.debug:
+    msg: >-
+      The airgap UI build output is hidden in the play. Follow it with
+      tail -f {{ cache_dir }}/logs/ui-build.log (mode 0600).
+  when: >-
+    (ocp_metal_ui_enabled | bool)
+    and not btb_ui_ready
+
+- name: Build the airgap UI image and remove the plaintext pull secret
+  when: >-
+    (ocp_metal_ui_enabled | bool)
+    and not btb_ui_ready
+  no_log: true
+  block:
+    - name: Place the pull secret where the UI build reads it
+      ansible.builtin.copy:
+        src: "{{ _pull_secret_runtime_path | default(pull_secret_file) }}"
+        dest: "{{ airgap_ui_src }}/pull-secret.json"
+        mode: "0600"
+      no_log: true
+
+    - name: Write a temporary password file for the UI image vault
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ btb_root }}/scripts/edge_secret.py"
+          - materialize-pass-file
+          - --script
+          - "{{ btb_root }}/scripts/site-vault-id.sh"
+          - --dest
+          - "{{ cache_dir }}/ui-image.pass"
+      changed_when: false
+      no_log: true
+
+    - name: Build the airgap UI image and save its tar
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ btb_root }}/scripts/run-logged.sh"
+          - "{{ cache_dir }}/logs/ui-build.log"
+          - --private
+          - --
+          - "{{ airgap_ui_src }}/airgap-build-bundle.sh"
+          - --output
+          - "{{ drive_stage }}/html/pub/images/ui/ocp-metal-ui-engine-bundle.tar"
+      environment:
+        VAULT_PASSWORD_FILE: "{{ cache_dir }}/ui-image.pass"
+      register: btb_ui_build
+      changed_when: btb_ui_build.rc == 0
+      no_log: true
+  # The block is no_log, so without this the play only says "censored".
+  # This message names the log and nothing else. always runs after it.
+  rescue:
+    - name: Say where to read the failed airgap UI build
+      ansible.builtin.fail:
+        msg: >-
+          The airgap UI build failed. Read {{ cache_dir }}/logs/ui-build.log
+          (mode 0600) for the build output.
+      no_log: false
+  always:
+    - name: Remove the plaintext pull secret from the UI source tree
+      ansible.builtin.file:
+        path: "{{ airgap_ui_src }}/pull-secret.json"
+        state: absent
+      no_log: true
+
+    - name: Shred the temporary UI image password file
+      ansible.builtin.command:
+        argv:
+          - shred
+          - -u
+          - "{{ cache_dir }}/ui-image.pass"
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+- name: Record the airgap UI build inputs
+  ansible.builtin.include_tasks: build_inputs_stamp.yml
+  vars:
+    archive_list:
+      - html/pub/images/ui/ocp-metal-ui-engine-bundle.tar
+    archive_inputs: "{{ btb_build_inputs_ui }}"
+  when: >-
+    (ocp_metal_ui_enabled | bool)
+    and not btb_ui_ready
+
+- name: Check the saved IPA builder image
+  ansible.builtin.include_tasks: archive_ready.yml
+  vars:
+    archive_list:
+      - html/pub/images/hw-discovery/ipa-builder-image.tar
+    archive_inputs: "{{ btb_build_inputs_ipa_builder }}"
+  when: hw_collector_enabled | bool
+
+- name: Build the IPA builder image
+  ansible.builtin.command:
+    argv:
+      - podman
+      - build
+      - --tag
+      - local/ipa-builder:latest
+      - --file
+      - "{{ btb_root }}/build/ipa-builder/Containerfile"
+      - "{{ btb_root }}/build/ipa-builder"
+  register: btb_ipa_build
+  changed_when: btb_ipa_build.rc == 0
+  when: >-
+    (hw_collector_enabled | bool)
+    and not btb_archive_ready
+
+- name: Save the IPA builder image
+  ansible.builtin.command:
+    argv:
+      - podman
+      - save
+      - --format
+      - docker-archive
+      - --output
+      - "{{ drive_stage }}/html/pub/images/hw-discovery/ipa-builder-image.tar"
+      - local/ipa-builder:latest
+  register: btb_ipa_save
+  changed_when: btb_ipa_save.rc == 0
+  when: >-
+    (hw_collector_enabled | bool)
+    and not btb_archive_ready
+
+- name: Record the IPA builder build inputs
+  ansible.builtin.include_tasks: build_inputs_stamp.yml
+  vars:
+    archive_list:
+      - html/pub/images/hw-discovery/ipa-builder-image.tar
+    archive_inputs: "{{ btb_build_inputs_ipa_builder }}"
+  when: >-
+    (hw_collector_enabled | bool)
+    and not btb_archive_ready
+
+- name: Check the saved BIND, DHCP, and TFTP images
+  ansible.builtin.include_tasks: archive_ready.yml
+  vars:
+    archive_list:
+      - html/pub/images/services/bind-latest.tar
+      - html/pub/images/services/dhcp-latest.tar
+      - html/pub/images/services/tftp-latest.tar
+    archive_inputs: "{{ btb_build_inputs_services }}"
+
+- name: Build BIND, DHCP, and TFTP
+  ansible.builtin.command:
+    argv:
+      - "{{ btb_root }}/build/services/seed_build-services.sh"
+      - --output
+      - "{{ drive_stage }}/html/pub/images/services"
+  register: btb_service_build
+  changed_when: btb_service_build.rc == 0
+  when: not btb_archive_ready
+
+- name: Record the BIND, DHCP, and TFTP build inputs
+  ansible.builtin.include_tasks: build_inputs_stamp.yml
+  vars:
+    archive_list:
+      - html/pub/images/services/bind-latest.tar
+      - html/pub/images/services/dhcp-latest.tar
+      - html/pub/images/services/tftp-latest.tar
+    archive_inputs: "{{ btb_build_inputs_services }}"
+  when: not btb_archive_ready
+
+- name: Build the hw-interrogator image
+  ansible.builtin.import_tasks: discovery.yml
+  when: hw_collector_enabled | bool

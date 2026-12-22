@@ -1,0 +1,86 @@
+---
+argument_specs:
+  main:
+    short_description: Resolve an OpenShift auth file and vault a drive copy.
+    description:
+      - Uses a hand-placed file when that file exists.
+      - Otherwise exchanges an offline token when online fetch is enabled.
+      - Validates the registries, then encrypts a drive copy with the shared password.
+      - The hand-placed file is not modified.
+    options:
+      _pull_secret_manual_path:
+        type: path
+        required: false
+        description: >-
+          Hand-placed JSON file. When it exists and is not empty,
+          it is used and the network is not contacted.
+      _pull_secret_online_fetch_enabled:
+        type: bool
+        required: false
+        default: false
+        description: Exchange an offline token when the hand-placed file is absent.
+      _pull_secret_refresh:
+        type: bool
+        required: false
+        default: false
+        description: Fetch again even when a saved vault already opens and validates.
+      _pull_secret_offline_token:
+        type: str
+        required: false
+        description: >-
+          Offline token from RH_OFFLINE_TOKEN or the online example.
+          Ansible can still copy module arguments into its local tmp.
+          Pipelining reduces that copy when the target is not localhost.
+      _pull_secret_sso_url:
+        type: str
+        required: false
+        description: Token endpoint. grant_type is refresh_token and client_id is cloud-services.
+      _pull_secret_access_token_url:
+        type: str
+        required: false
+        description: Access-token endpoint. The request sends the bearer token from the token endpoint.
+      _pull_secret_required_registries:
+        type: list
+        elements: str
+        required: false
+        description: Registry names that must be present under auths. A failure names the ones that are absent.
+      _pull_secret_skip_registries:
+        type: list
+        elements: str
+        required: false
+        default: []
+        description: >-
+          Registry names removed from the required list for this run only.
+          The document is not changed. ./btb sets registry.redhat.io here when
+          every Red Hat image is already staged and verified.
+      _pull_secret_vault_dest:
+        type: path
+        required: false
+        description: Encrypted drive copy. The caller sets this. Plaintext is never written here.
+      _pull_secret_vault_id:
+        type: str
+        required: false
+        default: edge
+        description: Label passed to ansible-vault --vault-id.
+      _pull_secret_vault_id_client:
+        type: path
+        required: false
+        description: Vault-id client script. The caller sets this. The password is not argv.
+      _pull_secret_work_dir:
+        type: path
+        required: false
+        description: Private directory outside the drive stage. Empty creates a temporary directory.
+      _pull_secret_temp_path:
+        type: path
+        required: false
+        description: Optional plaintext path. Empty uses a file in the work directory.
+      _pull_secret_uri_timeout:
+        type: int
+        required: false
+        default: 60
+        description: Seconds ansible.builtin.uri waits. HTTP_PROXY, HTTPS_PROXY, and NO_PROXY apply.
+      _pull_secret_validate_certs:
+        type: bool
+        required: false
+        default: true
+        description: Verify TLS certificates on the token and access requests.

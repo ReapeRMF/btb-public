@@ -1,0 +1,444 @@
+---
+- name: "Create the download directory {{ repo.id }}"
+  ansible.builtin.file:
+    path: "{{ drive_stage }}/{{ repo.dest }}"
+    state: directory
+    mode: "0755"
+
+- name: Find the Red Hat entitlement certificate
+  ansible.builtin.find:
+    paths: /etc/pki/entitlement
+    patterns: "*.pem"
+    excludes: "*-key.pem"
+  register: btb_entitlement
+  when: repo.auth == 'redhat-cdn'
+
+- name: "Skip the CDN repository until this host has a certificate {{ repo.id }}"
+  ansible.builtin.debug:
+    msg: >-
+      {{ repo.id }} is on cdn.redhat.com. This host has no entitlement
+      certificate in /etc/pki/entitlement, so this repository is not synced.
+      Assemble hardlinks the matching RHEL DVD tree into {{ repo.dest }}.
+      That tree is the DVD snapshot, not a CDN sync.
+  when:
+    - repo.auth == 'redhat-cdn'
+    - btb_entitlement.matched | default(0) | int != 1
+
+- name: Remember the entitlement paths
+  ansible.builtin.set_fact:
+    btb_entitlement_cert: "{{ btb_entitlement.files[0].path }}"
+    btb_entitlement_key: "{{ btb_entitlement.files[0].path | regex_replace('\\.pem$', '-key.pem') }}"
+  when:
+    - repo.auth == 'redhat-cdn'
+    - btb_entitlement.matched | default(0) | int == 1
+
+- name: "Choose the vendored package signing key {{ repo.id }}"
+  ansible.builtin.set_fact:
+    btb_repo_gpgkey: >-
+      {{
+        (role_path ~ '/files/keys/redhat-release-2.asc')
+        if repo.auth == 'redhat-cdn'
+        else (role_path ~ '/files/keys/RPM-GPG-KEY-EPEL-9')
+      }}
+    btb_repo_gpgkey_pin: "{{ 'redhat-release-2' if repo.auth == 'redhat-cdn' else 'epel-9' }}"
+
+- name: "Require the pinned package signing key {{ repo.id }}"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/require_pinned_key.py"
+      - "{{ btb_repo_gpgkey }}"
+      - "{{ btb_repo_gpgkey_pin }}"
+  changed_when: false
+  check_mode: false
+  when: repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+
+# Trimmed mode: reposync_select.yml wrote the NEVRAs to keep. They go
+# into includepkgs=, so dnf repoquery (the published count), dnf
+# reposync and --delete all see only that set.
+- name: "Read the packages the trimmed sync keeps {{ repo.id }}"
+  ansible.builtin.slurp:
+    src: "{{ btb_trim_dir }}/selection/{{ repo.id }}.include"
+  register: _btb_repo_include
+  when:
+    - btb_reposync_mode | default('trimmed') == 'trimmed'
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+
+- name: "Remember the trimmed package set {{ repo.id }}"
+  ansible.builtin.set_fact:
+    _btb_repo_keep: >-
+      {{ (_btb_repo_include.content | b64decode).splitlines() | map('trim')
+         | reject('equalto', '') | list }}
+    _btb_repo_set: >-
+      {{ 'mode=trimmed sha256=' ~ (_btb_repo_include.content | b64decode | hash('sha256')) }}
+  when:
+    - btb_reposync_mode | default('trimmed') == 'trimmed'
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+
+- name: "Remember that the full repository is mirrored {{ repo.id }}"
+  ansible.builtin.set_fact:
+    _btb_repo_keep: []
+    _btb_repo_set: mode=full
+  when: btb_reposync_mode | default('trimmed') == 'full'
+
+- name: "Refuse an empty trimmed package set {{ repo.id }}"
+  ansible.builtin.assert:
+    that:
+      - _btb_repo_keep | length > 0
+    fail_msg: >-
+      The trimmed selection keeps no package from {{ repo.id }}. Check
+      {{ btb_trim_dir }}/selection/selection.json and pins/packages.yml.
+  when:
+    - btb_reposync_mode | default('trimmed') == 'trimmed'
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+
+- name: "Write a repo definition {{ repo.id }}"
+  ansible.builtin.copy:
+    dest: "{{ cache_dir }}/repos/{{ repo.id }}.repo"
+    mode: "0644"
+    content: |
+      [{{ repo.id }}]
+      name={{ repo.id }}
+      baseurl={{ repo.baseurl }}
+      enabled=1
+      gpgcheck=1
+      gpgkey=file://{{ btb_repo_gpgkey }}
+      {% if btb_reposync_mode | default('trimmed') == 'trimmed' %}
+      includepkgs={{ _btb_repo_keep | join(' ') }}
+      {% endif %}
+      {% if repo.auth == 'redhat-cdn' %}
+      sslverify=1
+      sslclientcert={{ btb_entitlement_cert }}
+      sslclientkey={{ btb_entitlement_key }}
+      sslcacert=/etc/rhsm/ca/redhat-uep.pem
+      {% endif %}
+  when: repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+
+- name: "Check for a clean repository sync {{ repo.id }}"
+  ansible.builtin.stat:
+    path: "{{ drive_stage }}/{{ repo.dest }}/.btb-reposync-ok"
+  register: btb_repo_sync_ok
+
+- name: "Read the repository sync marker {{ repo.id }}"
+  ansible.builtin.slurp:
+    src: "{{ drive_stage }}/{{ repo.dest }}/.btb-reposync-ok"
+  register: _btb_repo_marker
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - btb_repo_sync_ok.stat.exists | default(false)
+
+- name: "Count RPMs already in the repository {{ repo.id }}"
+  ansible.builtin.find:
+    paths: "{{ drive_stage }}/{{ repo.dest }}"
+    patterns: "*.rpm"
+    recurse: true
+  register: _btb_repo_marked_rpms
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - btb_repo_sync_ok.stat.exists | default(false)
+
+# .btb-reposync-set records which set the marker vouches for: mode=full,
+# or mode=trimmed with the sha256 of the include list. A tree marked by
+# a run before this file existed was a full mirror.
+- name: "Read which package set the marker covers {{ repo.id }}"
+  ansible.builtin.slurp:
+    src: "{{ drive_stage }}/{{ repo.dest }}/.btb-reposync-set"
+  register: _btb_repo_set_file
+  failed_when: false
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - btb_repo_sync_ok.stat.exists | default(false)
+
+- name: "Accept the marker only when packages=N still matches {{ repo.id }}"
+  ansible.builtin.set_fact:
+    _btb_repo_marker_ok: >-
+      {{
+        (_btb_repo_marker.content | b64decode | trim)
+        == ('packages=' ~ (_btb_repo_marked_rpms.matched | string))
+        and (_btb_repo_marked_rpms.matched | int) > 0
+        and (
+          ((_btb_repo_set_file.content | default('') | b64decode | trim) or 'mode=full')
+          == _btb_repo_set
+        )
+      }}
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - btb_repo_sync_ok.stat.exists | default(false)
+
+- name: "Reject a missing repository sync marker {{ repo.id }}"
+  ansible.builtin.set_fact:
+    _btb_repo_marker_ok: false
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (btb_repo_sync_ok.stat.exists | default(false))
+
+# Only a repo that still has to be synced needs the keyring and its
+# preflight. A repo with a valid marker is skipped, as on main, without
+# needing rpm or rpmkeys.
+# Private signing keyring for dnf reposync --gpgcheck, with a preflight
+# that fails before any download. See reposync_keyring.yml.
+- name: "Build and check the private signing keyring {{ repo.id }}"
+  ansible.builtin.include_tasks: reposync_keyring.yml
+  vars:
+    btb_reposync_keyring_file: "{{ btb_repo_gpgkey }}"
+    btb_reposync_keyring_pin: "{{ btb_repo_gpgkey_pin }}"
+    btb_reposync_keyring_name: "{{ repo.id }}"
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+# A failed or interrupted sync keeps what it downloaded. Only the old
+# marker is dropped, so a stale packages=N can never vouch for a tree
+# that is being changed. The marker is written again only after a clean
+# finish below.
+- name: "Drop a stale sync marker but keep the downloaded packages {{ repo.id }}"
+  ansible.builtin.file:
+    path: "{{ drive_stage }}/{{ repo.dest }}/.btb-reposync-ok"
+    state: absent
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+# Every staged RPM is checked against the same pinned keyring. Only a
+# file that fails its signature or digest check is removed, and dnf
+# reposync downloads it again next. Removed files are listed here and in
+# cache/reposync-removed/<repo id>.log.
+- name: "Remove only staged packages that fail verification {{ repo.id }}"
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/prune-unverified-rpms.sh"
+      - "{{ drive_stage }}/{{ repo.dest }}"
+      - "{{ btb_reposync_keyring_dir }}"
+      - "{{ cache_dir }}/reposync-removed/{{ repo.id }}.log"
+      - "{{ btb_root }}"
+  register: btb_repo_prune
+  changed_when: "'Removed ' in btb_repo_prune.stdout"
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "List the staged packages that were removed {{ repo.id }}"
+  ansible.builtin.debug:
+    msg: "{{ btb_repo_prune.stdout_lines }}"
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+    - btb_repo_prune is changed
+
+- name: "Count packages published by the repository {{ repo.id }}"
+  ansible.builtin.command:
+    argv:
+      - dnf
+      - repoquery
+      - --config
+      - "{{ cache_dir }}/repos/{{ repo.id }}.repo"
+      - --repo
+      - "{{ repo.id }}"
+      - --queryformat
+      # Explicit tags plus a newline. %{nevra} is not a query tag: dnf5
+      # prints it literally with no newline (count 1) and dnf4 fails with
+      # "'Package' object has no attribute 'nevra'". These tags work on
+      # dnf4 4.14 and dnf5 5.4.9. dnf4 prints a blank line between
+      # packages, so only non-empty lines are counted below.
+      - '%{name}-%{epoch}:%{version}-%{release}.%{arch}\n'
+      - --quiet
+  register: btb_repoquery
+  changed_when: false
+  check_mode: false
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Remember the published package count {{ repo.id }}"
+  ansible.builtin.set_fact:
+    btb_repoquery_lines: >-
+      {{ btb_repoquery.stdout_lines | map('trim') | reject('equalto', '') | list }}
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+# Fail closed. A count of zero, or a line that still holds a literal
+# %{...} (dnf did not know the tag), would make the staged-count check
+# meaningless. Stop before the download instead.
+- name: "Refuse an unusable published package list {{ repo.id }}"
+  ansible.builtin.assert:
+    that:
+      - btb_repoquery_lines | length > 0
+      - btb_repoquery_lines | select('search', '%{') | list | length == 0
+    fail_msg: >-
+      Could not count the packages that {{ repo.id }} publishes. dnf
+      repoquery printed {{ btb_repoquery_lines | length }} package lines,
+      and a count of zero or a line that still holds a literal
+      query-format tag (percent followed by a brace) is not usable.
+      Nothing was downloaded for this repository and no sync marker is
+      written.
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Save the published package count {{ repo.id }}"
+  ansible.builtin.set_fact:
+    btb_repoquery_count: "{{ btb_repoquery_lines | length }}"
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Require every kept package to be published {{ repo.id }}"
+  ansible.builtin.assert:
+    that:
+      - btb_repoquery_count | int == _btb_repo_keep | length
+    fail_msg: >-
+      The trimmed selection keeps {{ _btb_repo_keep | length }} packages
+      from {{ repo.id }}, and the repository publishes
+      {{ btb_repoquery_count }} of them now. The repository changed after
+      the selection, or this host's dnf reads includepkgs differently.
+      Run fetch again. Nothing was downloaded for this repository.
+  when:
+    - btb_reposync_mode | default('trimmed') == 'trimmed'
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+# dnf reposync --delete removes every staged RPM that is not in the set
+# being synced. That is intended, but flipping a full mirror to trimmed
+# (the default) can delete tens of GiB, so say how many RPMs go before
+# the sync starts.
+- name: "List the RPMs already staged before the sync {{ repo.id }}"
+  ansible.builtin.find:
+    paths: "{{ drive_stage }}/{{ repo.dest }}"
+    patterns: "*.rpm"
+    recurse: true
+  register: _btb_repo_staged_before
+  when:
+    - btb_reposync_mode | default('trimmed') == 'trimmed'
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Print how many staged RPMs this sync prunes {{ repo.id }}"
+  ansible.builtin.debug:
+    msg: >-
+      {{ repo.id }}: mode={{ btb_reposync_mode }} will prune
+      {{ _btb_repo_prune_count }} of the {{ _btb_repo_staged_names | length }}
+      RPMs already staged in {{ drive_stage }}/{{ repo.dest }},
+      because they are not among the {{ _btb_repo_keep | length }} packages
+      the trimmed set keeps. The sync uses --delete. Previous package set
+      on disk: {{ (_btb_repo_set_file.content | default('') | b64decode | trim) or 'none recorded (a full mirror)' }}.
+      Set btb_reposync_mode=full to keep every version instead.
+  vars:
+    _btb_repo_keep_files: >-
+      {{ _btb_repo_keep | map('regex_replace', '-[0-9]+:', '-') | map('regex_replace', '$', '.rpm') | list }}
+    _btb_repo_staged_names: >-
+      {{ _btb_repo_staged_before.files | map(attribute='path') | map('basename') | unique | list }}
+    _btb_repo_prune_count: "{{ _btb_repo_staged_names | difference(_btb_repo_keep_files) | length }}"
+  when:
+    - btb_reposync_mode | default('trimmed') == 'trimmed'
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+    - _btb_repo_staged_before.matched | default(0) | int > 0
+
+- name: "Sync the repository {{ repo.id }}"
+  ansible.builtin.command:
+    # Full mode downloads the upstream metadata. Trimmed mode builds its
+    # own below, because the upstream metadata lists every version.
+    argv: >-
+      {{
+        ['dnf', 'reposync', '--assumeyes', '--gpgcheck', '--delete',
+         '--installroot', btb_reposync_keyring_dir,
+         '--config', cache_dir ~ '/repos/' ~ repo.id ~ '.repo',
+         '--repoid', repo.id]
+        + (['--download-metadata'] if btb_reposync_mode | default('trimmed') == 'full' else [])
+        + ['--download-path', drive_stage ~ '/html/pub/repos']
+      }}
+  register: btb_reposync
+  changed_when: btb_reposync.rc == 0
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Count staged packages {{ repo.id }}"
+  ansible.builtin.find:
+    paths: "{{ drive_stage }}/{{ repo.dest }}"
+    patterns: "*.rpm"
+    recurse: true
+  register: btb_rpms_after
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Fail unless the stage matches the repository {{ repo.id }}"
+  ansible.builtin.assert:
+    that:
+      - btb_rpms_after.matched | int == btb_repoquery_count | int
+    fail_msg: >-
+      {{ repo.id }} publishes {{ btb_repoquery_count }} packages and the
+      stage has {{ btb_rpms_after.matched }}. No sync marker is written.
+      The verified packages stay, and the next run resumes the sync.
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Look for the upstream comps groups {{ repo.id }}"
+  ansible.builtin.stat:
+    path: "{{ btb_trim_dir }}/selection/{{ repo.id }}.comps.xml"
+  register: _btb_repo_comps_stat
+  when: btb_reposync_mode | default('trimmed') == 'trimmed'
+
+- name: "Look for the upstream modules metadata {{ repo.id }}"
+  ansible.builtin.stat:
+    path: "{{ btb_trim_dir }}/selection/{{ repo.id }}.modules.yaml"
+  register: _btb_repo_modules_stat
+  when: btb_reposync_mode | default('trimmed') == 'trimmed'
+
+# The upstream metadata lists every version. A trimmed tree gets its own,
+# built from the staged RPMs, with the upstream comps groups (the
+# service VM kickstarts use @groups) and AppStream modules metadata put
+# back. gzip, because Fedora's createrepo_c defaults to zstd and the
+# metadata has to read on the RHEL 9 edge and in Anaconda.
+- name: "Regenerate the metadata for the trimmed tree {{ repo.id }}"
+  ansible.builtin.command:
+    argv: >-
+      {{
+        ['createrepo_c', '--quiet', '--general-compress-type=gz']
+        + (['--groupfile', btb_trim_dir ~ '/selection/' ~ repo.id ~ '.comps.xml']
+           if _btb_repo_comps_stat.stat.exists | default(false) else [])
+        + [drive_stage ~ '/' ~ repo.dest]
+      }}
+  changed_when: true
+  when:
+    - btb_reposync_mode | default('trimmed') == 'trimmed'
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Add the upstream modules metadata to the trimmed tree {{ repo.id }}"
+  ansible.builtin.command:
+    argv:
+      - modifyrepo_c
+      - --compress-type=gz
+      - --mdtype=modules
+      - "{{ btb_trim_dir }}/selection/{{ repo.id }}.modules.yaml"
+      - "{{ drive_stage }}/{{ repo.dest }}/repodata"
+  changed_when: true
+  when:
+    - btb_reposync_mode | default('trimmed') == 'trimmed'
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+    - _btb_repo_modules_stat.stat.exists | default(false)
+
+- name: "Record which package set the marker covers {{ repo.id }}"
+  ansible.builtin.copy:
+    dest: "{{ drive_stage }}/{{ repo.dest }}/.btb-reposync-set"
+    mode: "0644"
+    content: "{{ _btb_repo_set }}\n"
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)
+
+- name: "Record a clean repository sync {{ repo.id }}"
+  ansible.builtin.copy:
+    dest: "{{ drive_stage }}/{{ repo.dest }}/.btb-reposync-ok"
+    mode: "0644"
+    content: |
+      packages={{ btb_rpms_after.matched }}
+  when:
+    - repo.auth != 'redhat-cdn' or btb_entitlement.matched | default(0) | int == 1
+    - not (_btb_repo_marker_ok | bool)

@@ -1,0 +1,34 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+# No need to pull directly from Red Hat
+# - name: Configure pull secret for Red Hat
+  # import_tasks: pull-secret.yaml
+
+- name: Warn when the example site defaults are in use
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: example site defaults are in use
+      (192.0.2.0/24, VLAN 1, edge.example.internal).
+      These are documentation values, not this site.
+      Write payload/site.env before the drive is assembled.
+  when: >-
+    (ocp_infra_edge_mirror_registry_server_ip | default('')) is match('^192\\.0\\.2\\.')
+    or (ocp_infra_edge_mirror_registry_domain_name | default('')) == 'example.internal'
+    or ((ocp_infra_edge_mirror_registry_vlan_id | default('') | string) == '1')
+
+- name: Configure HTTPd
+  import_tasks: http.yaml
+
+- name: Stage Semaphore backup file
+  ansible.builtin.import_tasks: semaphore-backup.yaml
+  when: semaphore_enabled | bool
+  tags:
+    - Semaphore
+    - semaphore
+
+- name: Configure session timeouts
+  import_tasks: sessions.yaml
+
+- name: Configure admin user
+  import_tasks: configure-admin-user.yaml

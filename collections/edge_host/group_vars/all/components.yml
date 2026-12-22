@@ -1,0 +1,20 @@
+# Optional Ansible components.
+# semaphore_enabled defaults to false (ocp-metal-ui + ocp-install-runner or
+# ansible-playbook replace Semaphore; set true to opt back in during transition).
+# hw_collector_enabled and ocp_metal_ui_enabled default to true.
+# custom_site_role_enabled defaults to false (no STIG hardening).
+# false skips the Ansible role or play. Kickstart %post still installs
+# and enables the UI, hw-interrogator, and Semaphore bundle units.
+# Set these in this file for an unattended first boot. The Semaphore
+# bundle script reads this file and installs nothing when
+# semaphore_enabled is false. A mistyped key is ignored.
+# See docs/baked-group-vars.md.
+semaphore_enabled: false
+hw_collector_enabled: true
+ocp_metal_ui_enabled: true
+# Optional extra hardening roles in the edge plays (mirror-registry-pickup,
+# semaphore-mariadb, central-mirror-registry, edge-mirror-registry,
+# automation-hub). Default false: those roles are skipped and no STIG
+# hardening is applied, and the plays work when the roles are not installed.
+# Set true only when the optional roles are present under roles/.
+custom_site_role_enabled: false

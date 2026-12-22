@@ -1,0 +1,327 @@
+---
+- name: Report the iLO diff
+  ansible.builtin.debug:
+    msg: >-
+      {{
+        'ilo_pxe_prep: no change'
+        if (ilo_pxe_prep_plan.changes | length) == 0
+        else (
+          ('ilo_pxe_prep would change: ' if ansible_check_mode else 'ilo_pxe_prep changing: ')
+          ~ (ilo_pxe_prep_plan.changes | join(', '))
+        )
+      }}
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+
+- name: Set BIOS attributes that differ
+  when:
+    - not ansible_check_mode
+    - ilo_pxe_prep_plan.bios_attributes | length > 0
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    # SetBiosAttributes compares the active BIOS resource and skips a value
+    # that already matches. Pending settings can still disagree, so write
+    # the diff to the settings object directly.
+    - name: Read the pending BIOS etag
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_system_uri }}/Bios/Settings"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_bios_etag
+      no_log: true
+
+    - name: Patch pending BIOS attributes
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_system_uri }}/Bios/Settings"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: PATCH
+        status_code:
+          - 200
+          - 204
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        body_format: json
+        body:
+          Attributes: "{{ ilo_pxe_prep_plan.bios_attributes }}"
+        headers:
+          Accept: application/json
+          Content-Type: application/json
+          OData-Version: "4.0"
+          If-Match: "{{ ilo_pxe_prep_bios_etag.json['@odata.etag'] }}"
+      no_log: true
+  rescue:
+    - name: Report the BIOS attribute failure
+      ansible.builtin.fail:
+        msg: >-
+          Pending BIOS settings were not accepted by {{ ilo_pxe_prep_baseuri }}
+          for {{ inventory_hostname }}. The module output is hidden because
+          the task carries the iLO password.
+
+- name: Set Secure Boot when it differs
+  when:
+    - not ansible_check_mode
+    - ilo_pxe_prep_plan.set_secure_boot | bool
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    # SetSecureBoot compares the active SecureBoot resource. A pending
+    # value can still be the one that must change.
+    - name: Read the Secure Boot etag
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_system_uri }}/SecureBoot"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_secure_etag
+      no_log: true
+
+    - name: Patch SecureBootEnable
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_system_uri }}/SecureBoot"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: PATCH
+        status_code:
+          - 200
+          - 204
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        body_format: json
+        body:
+          SecureBootEnable: "{{ ilo_pxe_prep_plan.secure_boot_enable }}"
+        headers:
+          Accept: application/json
+          Content-Type: application/json
+          OData-Version: "4.0"
+          If-Match: "{{ ilo_pxe_prep_secure_etag.json['@odata.etag'] }}"
+      no_log: true
+  rescue:
+    - name: Report the Secure Boot failure
+      ansible.builtin.fail:
+        msg: >-
+          SecureBootEnable was not accepted by {{ ilo_pxe_prep_baseuri }}
+          for {{ inventory_hostname }}. The module output is hidden because
+          the task carries the iLO password. Secure Boot keys are not touched.
+
+- name: Set the persistent boot order when it differs
+  when:
+    - not ansible_check_mode
+    - ilo_pxe_prep_plan.set_persistent_boot_order | bool
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    - name: Read the pending boot-order etag
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_boot_settings_uri }}"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: GET
+        status_code: 200
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        headers:
+          Accept: application/json
+          OData-Version: "4.0"
+      register: ilo_pxe_prep_boot_settings_body
+      no_log: true
+
+    - name: Patch PersistentBootConfigOrder
+      ansible.builtin.uri:
+        url: "https://{{ ilo_pxe_prep_baseuri }}{{ ilo_pxe_prep_boot_settings_uri }}"
+        url_username: "{{ ilo_pxe_prep_username }}"
+        url_password: "{{ ilo_pxe_prep_password }}"
+        force_basic_auth: true
+        use_netrc: false
+        validate_certs: "{{ ilo_pxe_prep_validate_certs | bool }}"
+        ca_path: "{{ ilo_pxe_prep_ca_path | default(omit, true) }}"
+        method: PATCH
+        status_code:
+          - 200
+          - 204
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+        body_format: json
+        body:
+          PersistentBootConfigOrder: "{{ ilo_pxe_prep_plan.persistent_boot_config_order }}"
+        headers:
+          Accept: application/json
+          Content-Type: application/json
+          OData-Version: "4.0"
+          If-Match: "{{ ilo_pxe_prep_boot_settings_body.json['@odata.etag'] }}"
+      no_log: true
+  rescue:
+    - name: Report the persistent boot-order failure
+      ansible.builtin.fail:
+        msg: >-
+          PersistentBootConfigOrder was not accepted by {{ ilo_pxe_prep_baseuri }}
+          for {{ inventory_hostname }}. The module output is hidden because
+          the task carries the iLO password.
+
+- name: Set the standard boot order when it differs
+  when:
+    - not ansible_check_mode
+    - ilo_pxe_prep_plan.set_standard_boot_order | bool
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    - name: Patch ComputerSystem BootOrder
+      community.general.redfish_config:
+        category: Systems
+        command:
+          - SetBootOrder
+        resource_id: "{{ ilo_pxe_prep_system_id }}"
+        boot_order: "{{ ilo_pxe_prep_plan.standard_boot_order }}"
+        baseuri: "{{ ilo_pxe_prep_baseuri }}"
+        username: "{{ ilo_pxe_prep_username }}"
+        password: "{{ ilo_pxe_prep_password }}"
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+      no_log: true
+  rescue:
+    - name: Report the standard boot-order failure
+      ansible.builtin.fail:
+        msg: >-
+          BootOrder was not accepted by {{ ilo_pxe_prep_baseuri }}
+          for {{ inventory_hostname }}. The module output is hidden because
+          the task carries the iLO password.
+
+- name: Arm one PXE boot for the apply reboot
+  when:
+    - not ansible_check_mode
+    - ilo_pxe_prep_plan.set_one_time_boot | bool
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    - name: Set a one-time PXE boot
+      community.general.redfish_command:
+        category: Systems
+        command:
+          - SetOneTimeBoot
+        resource_id: "{{ ilo_pxe_prep_system_id }}"
+        bootdevice: Pxe
+        boot_override_mode: "{{ ilo_pxe_prep_plan.boot_override_mode }}"
+        baseuri: "{{ ilo_pxe_prep_baseuri }}"
+        username: "{{ ilo_pxe_prep_username }}"
+        password: "{{ ilo_pxe_prep_password }}"
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+      no_log: true
+  rescue:
+    - name: Report the one-time PXE boot failure
+      ansible.builtin.fail:
+        msg: >-
+          The one-time PXE boot override was not accepted by {{ ilo_pxe_prep_baseuri }}
+          for {{ inventory_hostname }}. The module output is hidden because
+          the task carries the iLO password. No reboot was sent.
+
+- name: Clear a one-time boot override
+  when:
+    - not ansible_check_mode
+    - ilo_pxe_prep_plan.clear_one_time_boot | bool
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    - name: Disable the boot override
+      community.general.redfish_command:
+        category: Systems
+        command:
+          - DisableBootOverride
+        resource_id: "{{ ilo_pxe_prep_system_id }}"
+        baseuri: "{{ ilo_pxe_prep_baseuri }}"
+        username: "{{ ilo_pxe_prep_username }}"
+        password: "{{ ilo_pxe_prep_password }}"
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+      no_log: true
+  rescue:
+    - name: Report the boot-override clear failure
+      ansible.builtin.fail:
+        msg: >-
+          The one-time boot override was not cleared on {{ ilo_pxe_prep_baseuri }}
+          for {{ inventory_hostname }}. The module output is hidden because
+          the task carries the iLO password.
+
+- name: Reboot once so pending iLO settings apply
+  when:
+    - not ansible_check_mode
+    - ilo_pxe_prep_plan.reboot | bool
+  delegate_to: localhost
+  become: false
+  tags:
+    - ilo_pxe_prep
+    - apply
+    - restore
+  block:
+    - name: Reboot the server, or power it on when it is off
+      community.general.redfish_command:
+        category: Systems
+        command:
+          - "{{ ilo_pxe_prep_plan.power_action }}"
+        resource_id: "{{ ilo_pxe_prep_system_id }}"
+        baseuri: "{{ ilo_pxe_prep_baseuri }}"
+        username: "{{ ilo_pxe_prep_username }}"
+        password: "{{ ilo_pxe_prep_password }}"
+        timeout: "{{ ilo_pxe_prep_timeout | int }}"
+      no_log: true
+  rescue:
+    - name: Report the reboot failure
+      ansible.builtin.fail:
+        msg: >-
+          The reboot was not accepted by {{ ilo_pxe_prep_baseuri }}
+          for {{ inventory_hostname }}. Pending BIOS settings stay pending
+          until a reset. The module output is hidden because the task
+          carries the iLO password.

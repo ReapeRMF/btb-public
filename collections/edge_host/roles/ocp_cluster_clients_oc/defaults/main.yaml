@@ -1,0 +1,16 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_cluster_clients_oc_binary_version: "{{ ocp_clients_oc_binary_version | default('4.20.36') }}"
+ocp_cluster_clients_oc_binary_download_url: >-
+  {{ ocp_clients_oc_binary_download_url
+     | default('https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/'
+               ~ ocp_cluster_clients_oc_binary_version
+               ~ '/openshift-client-linux-amd64-rhel9.tar.gz') }}
+ocp_cluster_clients_oc_binary_stage_dir: >-
+  {{ ocp_clients_oc_binary_stage_dir | default('/opt/oc/' ~ ocp_cluster_clients_oc_binary_version) }}
+ocp_cluster_clients_oc_binary_install_dir: "{{ ocp_clients_oc_binary_install_dir | default('/usr/local/bin') }}"
+ocp_cluster_clients_oc_binary_extract: "{{ ocp_clients_oc_binary_extract | default(true) }}"
+# Inventory name openshift_client_sha256, or pass this variable.
+# Empty fails the download.
+_ocp_cluster_clients_oc_sha256: "{{ _ocp_clients_oc_sha256 | default(openshift_client_sha256 | default('')) }}"

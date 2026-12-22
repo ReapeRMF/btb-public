@@ -1,0 +1,200 @@
+---
+- name: Check for the Quay robot token vault
+  ansible.builtin.stat:
+    path: "{{ _ocp_imageset_quay_robot_token_vault }}"
+  register: _quay_robot_vault_stat
+
+- name: Read the Quay robot token vault header
+  ansible.builtin.slurp:
+    src: "{{ _ocp_imageset_quay_robot_token_vault }}"
+  register: _quay_robot_vault_body
+  failed_when: false
+  no_log: true
+  when: _quay_robot_vault_stat.stat.exists | default(false)
+
+- name: Remember whether the robot token file is a vault
+  ansible.builtin.set_fact:
+    _quay_robot_vault_ready: "{{
+      (_quay_robot_vault_stat.stat.exists | default(false))
+      and ((_quay_robot_vault_body.content | default('') | b64decode).startswith('$ANSIBLE_VAULT;'))
+      }}"
+  no_log: true
+
+- name: Note that the Quay robot token vault would be created
+  ansible.builtin.debug:
+    msg: >-
+      The Quay robot token vault {{ _ocp_imageset_quay_robot_token_vault }}
+      is absent and would be created on a real run.
+  when:
+    - ansible_check_mode
+    - not (_quay_robot_vault_ready | bool)
+
+- name: Create the Quay robots and vault their tokens
+  when:
+    - not ansible_check_mode
+    - not (_quay_robot_vault_ready | bool)
+  block:
+    - name: Log in to Quay as the admin
+      ansible.builtin.uri:
+        url: "{{ ocp_imageset_quay_preferred_url_scheme }}://{{ ocp_imageset_quay_server_fqdn }}/api/v1/user/login"
+        method: POST
+        body_format: json
+        body:
+          username: "{{ ocp_imageset_quay_users[0].username }}"
+          password: "{{ ocp_imageset_quay_users[0].password }}"
+        validate_certs: "{{ ocp_imageset_quay_validate_cert | bool }}"
+        status_code: [200]
+      register: _quay_login
+      no_log: true
+
+    - name: Record the Quay session cookie
+      ansible.builtin.set_fact:
+        _quay_session_cookie: "{% for item in (_quay_login.cookies | default({})) | dict2items %}{{ item.key }}={{ item.value }}{% if not loop.last %}; {% endif %}{% endfor %}"  # yamllint disable-line rule:line-length
+      no_log: true
+
+    - name: Check whether a Quay robot already exists
+      ansible.builtin.uri:
+        url: "{{ ocp_imageset_quay_preferred_url_scheme }}://{{ ocp_imageset_quay_server_fqdn }}/api/v1/organization/{{ _ocp_imageset_quay_robot_org }}/robots/{{ item }}"  # yamllint disable-line rule:line-length
+        method: GET
+        headers:
+          Cookie: "{{ _quay_session_cookie }}"
+          X-Requested-With: XMLHttpRequest
+        validate_certs: "{{ ocp_imageset_quay_validate_cert | bool }}"
+        status_code: [200, 404]
+      loop:
+        - mirror_pull
+        - mirror_push
+      register: _quay_robot_lookup
+      no_log: true
+
+    - name: Refuse to replace a robot token that is not in the vault
+      ansible.builtin.assert:
+        that:
+          - item.status == 404
+        fail_msg: >-
+          Quay robot {{ item.item }} already exists and
+          {{ _ocp_imageset_quay_robot_token_vault }} is missing. The token cannot
+          be read again. Restore that vault file or remove the robot.
+      loop: "{{ _quay_robot_lookup.results }}"
+      no_log: true
+
+    - name: Create a Quay robot and keep the generated token
+      ansible.builtin.uri:
+        url: "{{ ocp_imageset_quay_preferred_url_scheme }}://{{ ocp_imageset_quay_server_fqdn }}/api/v1/organization/{{ _ocp_imageset_quay_robot_org }}/robots/{{ item }}"  # yamllint disable-line rule:line-length
+        method: PUT
+        body_format: json
+        body:
+          description: "mirror {{ item }}"
+        headers:
+          Cookie: "{{ _quay_session_cookie }}"
+          X-Requested-With: XMLHttpRequest
+        validate_certs: "{{ ocp_imageset_quay_validate_cert | bool }}"
+        status_code: [200, 201]
+      loop:
+        - mirror_pull
+        - mirror_push
+      register: _quay_robot_create
+      changed_when: true
+      no_log: true
+
+    - name: Create the Quay robot token directory
+      ansible.builtin.file:
+        path: /etc/quay
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create a private directory for the robot tokens
+      ansible.builtin.command:
+        argv:
+          - mktemp
+          - -d
+      register: _quay_robot_tmpdir
+      changed_when: false
+      no_log: true
+
+    - name: Restrict the robot token directory
+      ansible.builtin.file:
+        path: "{{ _quay_robot_tmpdir.stdout }}"
+        state: directory
+        mode: "0700"
+      no_log: true
+
+    - name: Write the Quay robot tokens to a temporary file
+      ansible.builtin.copy:
+        dest: "{{ _quay_robot_tmpdir.stdout }}/tokens.plain"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          mirror_pull_token: {{ _quay_robot_create.results[0].json.token }}
+          mirror_push_token: {{ _quay_robot_create.results[1].json.token }}
+      no_log: true
+
+    - name: Encrypt the Quay robot tokens to a temporary vault
+      ansible.builtin.command:
+        argv:
+          - ansible-vault
+          - encrypt
+          - --vault-id
+          - edge@/usr/local/sbin/site-vault-id
+          - --output
+          - "{{ _quay_robot_tmpdir.stdout }}/tokens.vault"
+          - "{{ _quay_robot_tmpdir.stdout }}/tokens.plain"
+      changed_when: true
+      no_log: true
+
+    - name: Move the Quay robot token vault into place
+      ansible.builtin.copy:
+        src: "{{ _quay_robot_tmpdir.stdout }}/tokens.vault"
+        dest: "{{ _ocp_imageset_quay_robot_token_vault }}"
+        owner: root
+        group: root
+        mode: "0600"
+        remote_src: true
+      no_log: true
+  always:
+    - name: Shred the robot token plaintext
+      ansible.builtin.command:
+        argv:
+          - shred
+          - -u
+          - "{{ _quay_robot_cleanup }}"
+      loop:
+        - "{{ _quay_robot_tmpdir.stdout | default('') }}/tokens.plain"
+        - "{{ _quay_robot_tmpdir.stdout | default('') }}/tokens.vault"
+      loop_control:
+        loop_var: _quay_robot_cleanup
+      when:
+        - _quay_robot_tmpdir.stdout | default('') | length > 0
+        - not ansible_check_mode
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Remove the robot token directory
+      ansible.builtin.file:
+        path: "{{ _quay_robot_tmpdir.stdout }}"
+        state: absent
+      when:
+        - _quay_robot_tmpdir.stdout | default('') | length > 0
+        - not ansible_check_mode
+      changed_when: false
+      no_log: true
+
+- name: Shred leftover robot token files from older runs
+  ansible.builtin.command:
+    argv:
+      - shred
+      - -u
+      - "{{ _quay_robot_cleanup }}"
+  loop:
+    - /var/tmp/quay-robot-tokens.plain
+    - /var/tmp/quay-robot-tokens.vault
+  loop_control:
+    loop_var: _quay_robot_cleanup
+  when: not ansible_check_mode
+  changed_when: false
+  failed_when: false
+  no_log: true

@@ -1,0 +1,26 @@
+---
+# Wait for the agent-based install to finish, resuming once after a
+# timeout or error. Never rebuilds the ISO and never reboots a node.
+
+# Directory the agent ISO was built in (installer state and auth/).
+# ocp_cluster_install_dir moves all three install roles at once.
+ocp_cluster_install_wait_install_dir: "{{ ocp_cluster_install_dir | default('/opt/ocp/baremetal/4.20.36/install') }}"
+
+ocp_cluster_install_wait_installer_bin: "{{ ocp_cluster_install_wait_install_dir | dirname }}/openshift-install-fips"
+
+# Outer limit for all attempts together, in minutes.
+ocp_cluster_install_wait_timeout_minutes: 120
+
+# How many times to re-attach after a wait-for exits non-zero.
+ocp_cluster_install_wait_resume_count: 1
+
+# Pause between attempts, in seconds (clamped to the time left), so a
+# wait-for that fails fast (API not up yet, DNS) does not use up every
+# attempt in seconds.
+ocp_cluster_install_wait_retry_delay_seconds: 60
+
+# openshift-install --log-level.
+ocp_cluster_install_wait_log_level: info
+
+# Wait again even when .btb-install-complete.json says it finished.
+ocp_cluster_install_wait_force: "{{ ocp_cluster_install_force | default(false) }}"

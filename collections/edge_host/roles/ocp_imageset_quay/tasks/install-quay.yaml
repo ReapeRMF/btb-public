@@ -1,0 +1,518 @@
+# Lexar does not set firewall_driver. Netavark stays on nftables.
+# firewalld 1.3.4 rejects the firewalld driver's netavark_portfwd rule
+# (forward-port with to-addr, egress zone HOST) and postgresql-quay exits 125.
+- name: Install podman
+  ansible.builtin.dnf:
+   name: podman
+   state: installed
+
+- name: "Enable port {{ ocp_imageset_quay_http_port }} in firewall"
+  ansible.posix.firewalld:
+   port: "{{ ocp_imageset_quay_http_port }}/tcp"
+   permanent: true
+   state: enabled
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld  # yamllint disable-line rule:indentation
+    state: reloaded
+
+- name: "Enable port {{ ocp_imageset_quay_https_port }} in firewall"
+  ansible.posix.firewalld:
+   port: "{{ ocp_imageset_quay_https_port }}/tcp"
+   permanent: true
+   state: enabled
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld  # yamllint disable-line rule:indentation
+    state: reloaded
+
+- name: Enable port 5433 in firewall
+  ansible.posix.firewalld:
+   port: 5433/tcp
+   permanent: true
+   state: enabled
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld  # yamllint disable-line rule:indentation
+    state: reloaded
+
+# yamllint disable rule:indentation
+- name: Select the Hummingbird PostgreSQL contract
+  ansible.builtin.set_fact:
+    ocp_imageset_quay_db_env: >-  # yamllint disable-line rule:indentation
+      {{ quay_db_env if quay_db_env is defined
+      else {
+        'POSTGRES_USER': ocp_imageset_quay_db_username,
+        'POSTGRES_PASSWORD': ocp_imageset_quay_db_password,
+        'POSTGRES_DB': ocp_imageset_quay_db
+      } }}
+    ocp_imageset_quay_db_volume_path: >-
+      {{ quay_db_volume_path if quay_db_volume_path is defined
+      else '/var/lib/postgresql/data' }}
+    # uid 999 must own PGDATA. An ACL does not satisfy initdb.
+    ocp_imageset_quay_db_acl_user: >-
+      {{ quay_db_acl_user if quay_db_acl_user is defined else '' }}
+    ocp_imageset_quay_db_acl_permissions: >-
+      {{ quay_db_acl_permissions if quay_db_acl_permissions is defined else '' }}
+    ocp_imageset_quay_db_dir_owner: >-
+      {{ quay_db_dir_owner if quay_db_dir_owner is defined else '999' }}
+    ocp_imageset_quay_db_dir_group: >-
+      {{ quay_db_dir_group if quay_db_dir_group is defined else '999' }}
+    ocp_imageset_quay_db_dir_mode: >-
+      {{ quay_db_dir_mode if quay_db_dir_mode is defined else '0700' }}
+    ocp_imageset_quay_db_psql_user: >-
+      {{ quay_db_psql_user if quay_db_psql_user is defined
+      else ocp_imageset_quay_db_username }}
+  when: "'hi/postgresql' in ocp_imageset_quay_db_container_image"
+  no_log: true
+
+- name: Select the Valkey contract
+  ansible.builtin.set_fact:
+    # hi/valkey keeps its data in /data (uid 65532). The working directory
+    # is already /data, so the command is only the password flag.
+    ocp_imageset_quay_redis_volume_path: >-  # yamllint disable-line rule:indentation
+      {{ quay_redis_volume_path if quay_redis_volume_path is defined else '/data' }}
+    quay_redis_command:
+      - --requirepass  # yamllint disable-line rule:indentation
+      - "{{ ocp_imageset_quay_redis_password }}"
+    ocp_imageset_quay_redis_acl_user: >-  # yamllint disable-line rule:indentation
+      {{ quay_redis_acl_user if quay_redis_acl_user is defined else '65532' }}
+  when: "'valkey' in ocp_imageset_quay_redis_container_image"
+  no_log: true
+
+- name: Map Quay container uids through the linger account
+  when: ocp_imageset_quay_runtime_user | default('') | length > 0
+  block:
+    - name: Read subordinate uids  # yamllint disable-line rule:indentation
+      ansible.builtin.slurp:
+        src: /etc/subuid  # yamllint disable-line rule:indentation
+      register: _quay_subuid_raw
+
+    - name: Record the linger account subordinate range
+      ansible.builtin.set_fact:
+        _quay_subuid_start: "{{ _quay_subuid_parts[1] }}"  # yamllint disable-line rule:indentation
+        _quay_subuid_count: "{{ _quay_subuid_parts[2] }}"
+      vars:
+        _quay_subuid_parts: "{{ (_quay_subuid_raw.content | b64decode).splitlines() | select('match', '^' ~ ocp_imageset_quay_runtime_user ~ ':') | first | split(':') }}"  # yamllint disable-line rule:line-length rule:indentation
+
+    - name: Require a subordinate range that covers container uid 65532
+      ansible.builtin.assert:
+        that:  # yamllint disable-line rule:indentation
+          - (_quay_subuid_count | int) > 65532  # yamllint disable-line rule:indentation
+        fail_msg: >-
+          {{ ocp_imageset_quay_runtime_user }} needs a subordinate uid range longer than
+          65532 so the Valkey uid maps inside it.
+
+    - name: Use host uids for the linger account ACLs
+      ansible.builtin.set_fact:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+        ocp_imageset_quay_db_acl_user: >-  # yamllint disable-line rule:indentation
+          {{ quay_db_acl_user if quay_db_acl_user is defined
+          else ((_quay_subuid_start | int) + (ocp_imageset_quay_db_acl_user | int) - 1) }}
+        ocp_imageset_quay_redis_acl_user: >-  # yamllint disable-line rule:indentation
+          {{ quay_redis_acl_user if quay_redis_acl_user is defined
+          else ((_quay_subuid_start | int) + (ocp_imageset_quay_redis_acl_user | int) - 1) }}
+        ocp_imageset_quay_app_acl_user: >-  # yamllint disable-line rule:indentation
+          {{ quay_app_acl_user if quay_app_acl_user is defined
+          else ((_quay_subuid_start | int) + (ocp_imageset_quay_app_acl_user | int) - 1) }}
+        ocp_imageset_quay_podman_executable: >-  # yamllint disable-line rule:indentation
+          {{ quay_podman_executable if quay_podman_executable is defined
+          else '/usr/bin/podman' }}
+
+# yamllint enable rule:indentation
+- name: Create the Quay local directory
+  ansible.builtin.file:
+   name: "{{ ocp_imageset_quay_local_dir }}"
+   owner: root
+   group: root
+   mode: "0755"
+   state: directory
+
+- name: Create Quay persistent volume directories
+  ansible.builtin.file:
+   path: "{{ item.host_path }}"
+   owner: "{{ item.dir_owner | default('root') }}"
+   group: "{{ item.dir_group | default('root') }}"
+   mode: "{{ item.mode }}"
+   state: directory
+  loop: "{{ ocp_imageset_quay_persistent_volumes }}"
+  when: item.host_path | length > 0
+  loop_control:
+   label: "{{ item.container }} {{ item.host_path }}"
+
+# setfacl stores the access mask in the group-class bits, so a 0755
+# directory with a named-user ACL reports 0775 afterward.
+- name: Grant the container uid access to its persistent volume
+  ansible.posix.acl:
+   path: "{{ item.host_path }}"
+   entity: "{{ item.acl_user }}"
+   etype: user
+   permissions: "{{ item.acl_permissions }}"
+   state: present
+  loop: "{{ ocp_imageset_quay_persistent_volumes }}"
+  when:
+   - item.host_path | length > 0
+   - item.acl_user | length > 0
+  loop_control:
+   label: "{{ item.container }} uid {{ item.acl_user }}"
+
+# The linger account runs rootless Podman. :Z calls lsetxattr on the volume,
+# and a root-owned directory returns "operation not permitted" (exit 126).
+# Root applies container_file_t, and the rootless mount omits :Z.
+- name: Label Quay volumes for the linger account
+  ansible.builtin.command:
+    argv:  # yamllint disable-line rule:indentation
+      - chcon  # yamllint disable-line rule:indentation
+      - -Rt
+      - container_file_t
+      - "{{ item.host_path }}"
+  loop: "{{ ocp_imageset_quay_persistent_volumes }}"
+  when:
+    - ocp_imageset_quay_runtime_user | default('') | length > 0  # yamllint disable-line rule:indentation
+    - item.host_path | length > 0
+  changed_when: false
+  loop_control:
+    label: "{{ item.host_path }}"  # yamllint disable-line rule:indentation
+
+- name: Record the Podman volume mounts
+  ansible.builtin.set_fact:
+    quay_podman_volumes: "{{ quay_podman_volumes | default([]) + [item | combine({'mount': (item.mount | regex_replace(':Z$', '')) if (ocp_imageset_quay_runtime_user | default('') | length > 0) else item.mount})] }}"  # yamllint disable-line rule:line-length rule:indentation
+  loop: "{{ ocp_imageset_quay_persistent_volumes }}"
+
+# Quay, PostgreSQL, and Redis share this network. DNS is on, so Quay
+# reaches postgresql-quay:5432 and redis-quay:6379 by container name.
+# Those two ports are not published on the host. Quay still publishes
+# 80 and 443. The Airgap UI uses its own database on 127.0.0.1:5433.
+- name: Create the Quay container network
+  containers.podman.podman_network:
+    name: "{{ ocp_imageset_quay_network_name }}"  # yamllint disable-line rule:indentation
+    executable: "{{ ocp_imageset_quay_podman_executable }}"
+    disable_dns: false
+    internal: false
+    opt:
+      isolate: true  # yamllint disable-line rule:indentation
+    state: present
+
+# Authentication required for remote image pull
+- name: Create and run Quay DB container
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  containers.podman.podman_container:
+   executable: "{{ ocp_imageset_quay_podman_executable }}"
+   authfile: "{{ ocp_imageset_quay_podman_authfile }}"
+   name: "{{ ocp_imageset_quay_db_container_name }}"
+   image: "{{ ocp_imageset_quay_db_container_image }}"
+   state: started
+   network: "{{ ocp_imageset_quay_network_name }}"
+   generate_systemd:
+    path: /etc/systemd/system/
+   env: "{{ ocp_imageset_quay_db_env }}"
+   volumes: "{{ quay_podman_volumes | selectattr('container', 'equalto', ocp_imageset_quay_db_container_name) | map(attribute='mount') | list }}"  # yamllint disable-line rule:line-length
+  when: ocp_imageset_quay_db_container_local_image is false
+  register: quay_db_container_created
+
+# Authentication not required for local image load
+- name: Create and run Quay DB container
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  containers.podman.podman_container:
+   executable: "{{ ocp_imageset_quay_podman_executable }}"
+   name: "{{ ocp_imageset_quay_db_container_name }}"
+   image: "{{ ocp_imageset_quay_db_container_image }}"
+   state: started
+   network: "{{ ocp_imageset_quay_network_name }}"
+   generate_systemd:
+    path: /etc/systemd/system/
+   env: "{{ ocp_imageset_quay_db_env }}"
+   volumes: "{{ quay_podman_volumes | selectattr('container', 'equalto', ocp_imageset_quay_db_container_name) | map(attribute='mount') | list }}"  # yamllint disable-line rule:line-length
+  when: ocp_imageset_quay_db_container_local_image is true
+  register: quay_db_container_created
+
+- name: Run the Quay database unit as the linger account
+  when: ocp_imageset_quay_runtime_user | default('') | length > 0
+  ansible.builtin.copy:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+    dest: "/etc/systemd/system/container-{{ ocp_imageset_quay_db_container_name }}.service.d/linger.conf"  # yamllint disable-line rule:indentation
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      After=user@{{ ocp_imageset_quay_runtime_uid }}.service
+      Wants=user@{{ ocp_imageset_quay_runtime_uid }}.service
+
+      [Service]
+      User={{ ocp_imageset_quay_runtime_user }}
+      Group={{ ocp_imageset_quay_runtime_user }}
+      Delegate=yes
+      Environment=HOME={{ ocp_imageset_quay_runtime_home }}
+      Environment=XDG_RUNTIME_DIR=/run/user/%U
+      ExecStartPre=+/usr/bin/install -d -m 0700 -o {{ ocp_imageset_quay_runtime_user }}{#
+        #} -g {{ ocp_imageset_quay_runtime_user }} /run/user/%U
+
+- name: Configure systemd service for Quay DB container
+  ansible.builtin.systemd_service:
+   name: "container-{{ ocp_imageset_quay_db_container_name }}"
+   state: started
+   enabled: true
+   daemon_reload: true
+
+- name: Pause to allow the DB container to initialize
+  ansible.builtin.pause:
+   minutes: 1
+  when: quay_db_container_created is changed
+
+- name: Enable pg_trgm module in Quay DB
+  ansible.builtin.shell:
+# phase 1 does not reflow this existing block
+# yamllint disable rule:line-length rule:indentation rule:comments
+   cmd: |
+    {{ ocp_imageset_quay_podman_executable }} exec -i {{ ocp_imageset_quay_db_container_name }} /bin/bash -c 'echo "CREATE EXTENSION IF NOT EXISTS pg_trgm" | psql -d {{ ocp_imageset_quay_db }} -U {{ ocp_imageset_quay_db_psql_user }}'
+# yamllint enable rule:line-length rule:indentation rule:comments
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  when: quay_db_container_created is changed
+
+# Authentication required for remote image pull
+- name: Create and run Redis container
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  containers.podman.podman_container:
+   executable: "{{ ocp_imageset_quay_podman_executable }}"
+   authfile: "{{ ocp_imageset_quay_podman_authfile }}"
+   name: "{{ ocp_imageset_quay_redis_container_name }}"
+   image: "{{ ocp_imageset_quay_redis_container_image }}"
+   state: started
+   network: "{{ ocp_imageset_quay_network_name }}"
+   generate_systemd:
+    path: /etc/systemd/system/
+   env: "{{ ocp_imageset_quay_redis_env }}"
+   command: "{{ quay_redis_command | default(omit, true) }}"
+   volumes: "{{ quay_podman_volumes | selectattr('container', 'equalto', ocp_imageset_quay_redis_container_name) | map(attribute='mount') | list }}"  # yamllint disable-line rule:line-length
+  when: ocp_imageset_quay_redis_container_local_image is false
+
+# Authentication not required for local image load
+- name: Create and run Redis container
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  containers.podman.podman_container:
+   executable: "{{ ocp_imageset_quay_podman_executable }}"
+   name: "{{ ocp_imageset_quay_redis_container_name }}"
+   image: "{{ ocp_imageset_quay_redis_container_image }}"
+   state: started
+   network: "{{ ocp_imageset_quay_network_name }}"
+   generate_systemd:
+    path: /etc/systemd/system/
+   env: "{{ ocp_imageset_quay_redis_env }}"
+   command: "{{ quay_redis_command | default(omit, true) }}"
+   volumes: "{{ quay_podman_volumes | selectattr('container', 'equalto', ocp_imageset_quay_redis_container_name) | map(attribute='mount') | list }}"  # yamllint disable-line rule:line-length
+  when: ocp_imageset_quay_redis_container_local_image is true
+
+- name: Run the Quay cache unit as the linger account
+  when: ocp_imageset_quay_runtime_user | default('') | length > 0
+  ansible.builtin.copy:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+    dest: "/etc/systemd/system/container-{{ ocp_imageset_quay_redis_container_name }}.service.d/linger.conf"  # yamllint disable-line rule:indentation
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      After=user@{{ ocp_imageset_quay_runtime_uid }}.service
+      Wants=user@{{ ocp_imageset_quay_runtime_uid }}.service
+
+      [Service]
+      User={{ ocp_imageset_quay_runtime_user }}
+      Group={{ ocp_imageset_quay_runtime_user }}
+      Delegate=yes
+      Environment=HOME={{ ocp_imageset_quay_runtime_home }}
+      Environment=XDG_RUNTIME_DIR=/run/user/%U
+      ExecStartPre=+/usr/bin/install -d -m 0700 -o {{ ocp_imageset_quay_runtime_user }}{#
+        #} -g {{ ocp_imageset_quay_runtime_user }} /run/user/%U
+
+- name: Configure systemd service for Redis container
+  ansible.builtin.systemd_service:
+   name: "container-{{ ocp_imageset_quay_redis_container_name }}"
+   state: started
+   enabled: true
+   daemon_reload: true
+
+- name: Copy config file to config directory
+  ansible.builtin.template:
+   src: quay-config.yaml.j2
+   dest: "{{ ocp_imageset_quay_local_config_dir }}/config.yaml"
+   owner: root
+   group: root
+   mode: "0644"
+
+# Quay reads ssl.cert and ssl.key beside config.yaml. The leaf is followed
+# by the CA. Mode 0644 matches config.yaml so container uid 1001 can read it.
+# A 0640 root:root key is not readable. Skip both when the play did not pass them.
+- name: Read the Quay TLS certificate
+  ansible.builtin.slurp:
+    src: "{{ ocp_imageset_quay_tls_certificate_source_file }}"  # yamllint disable-line rule:indentation
+  register: quay_tls_leaf
+  when: ocp_imageset_quay_tls_certificate_source_file | default('') | length > 0
+
+- name: Read the Quay CA certificate
+  ansible.builtin.slurp:
+    src: "{{ ocp_imageset_quay_ca_tls_certificate_source_file }}"  # yamllint disable-line rule:indentation
+  register: quay_tls_ca
+  when: ocp_imageset_quay_ca_tls_certificate_source_file | default('') | length > 0
+
+- name: Write the Quay TLS certificate chain
+  ansible.builtin.copy:
+    dest: "{{ ocp_imageset_quay_local_config_dir }}/ssl.cert"  # yamllint disable-line rule:indentation
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ quay_tls_chain }}"
+  vars:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+    quay_tls_leaf_text: "{{ quay_tls_leaf.content | default('') | b64decode }}"  # yamllint disable-line rule:indentation
+    quay_tls_ca_text: "{{ quay_tls_ca.content | default('') | b64decode }}"
+    quay_tls_chain: "{{ quay_tls_leaf_text ~ (('\n' ~ quay_tls_ca_text) if (quay_tls_ca_text | length > 0) else '') }}"
+  when: ocp_imageset_quay_tls_certificate_source_file | default('') | length > 0
+
+- name: Write the Quay TLS private key
+  ansible.builtin.template:
+    src: quay-tls-key.j2  # yamllint disable-line rule:indentation
+    dest: "{{ ocp_imageset_quay_local_config_dir }}/ssl.key"
+    owner: root
+    group: root
+    mode: "0644"
+  when: quay_tls_private_key is defined
+
+# The image listens on 8080 and 8443. Publish those on 80 and 443.
+# Authentication required for remote image pull
+  no_log: true
+- name: Create and run Quay container
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  containers.podman.podman_container:
+   executable: "{{ ocp_imageset_quay_podman_executable }}"
+   authfile: "{{ ocp_imageset_quay_podman_authfile }}"
+   name: "{{ ocp_imageset_quay_container_name }}"
+   image: "{{ ocp_imageset_quay_container_image }}"
+   state: started
+   network: "{{ ocp_imageset_quay_network_name }}"
+   ports:
+    - "{{ ocp_imageset_quay_http_port }}:8080"
+    - "{{ ocp_imageset_quay_https_port }}:8443"
+   generate_systemd:
+    path: /etc/systemd/system/
+   etc_hosts: "{{ ocp_imageset_quay_etc_hosts if (ocp_imageset_quay_etc_hosts | default({}) | length > 0) else omit }}"
+   volumes: "{{ quay_podman_volumes | selectattr('container', 'equalto', ocp_imageset_quay_container_name) | map(attribute='mount') | list }}"  # yamllint disable-line rule:line-length
+  when: ocp_imageset_quay_container_local_image is false
+
+# Authentication not required for local image load
+- name: Create and run Quay container
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  containers.podman.podman_container:
+   executable: "{{ ocp_imageset_quay_podman_executable }}"
+   name: "{{ ocp_imageset_quay_container_name }}"
+   image: "{{ ocp_imageset_quay_container_image }}"
+   state: started
+   network: "{{ ocp_imageset_quay_network_name }}"
+   ports:
+    - "{{ ocp_imageset_quay_http_port }}:8080"
+    - "{{ ocp_imageset_quay_https_port }}:8443"
+   generate_systemd:
+    path: /etc/systemd/system/
+   etc_hosts: "{{ ocp_imageset_quay_etc_hosts if (ocp_imageset_quay_etc_hosts | default({}) | length > 0) else omit }}"
+   volumes: "{{ quay_podman_volumes | selectattr('container', 'equalto', ocp_imageset_quay_container_name) | map(attribute='mount') | list }}"  # yamllint disable-line rule:line-length
+  when: ocp_imageset_quay_container_local_image is true
+
+- name: Run the Quay unit as the linger account
+  when: ocp_imageset_quay_runtime_user | default('') | length > 0
+  ansible.builtin.copy:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+    dest: "/etc/systemd/system/container-{{ ocp_imageset_quay_container_name }}.service.d/linger.conf"  # yamllint disable-line rule:indentation
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      After=user@{{ ocp_imageset_quay_runtime_uid }}.service
+      Wants=user@{{ ocp_imageset_quay_runtime_uid }}.service
+
+      [Service]
+      User={{ ocp_imageset_quay_runtime_user }}
+      Group={{ ocp_imageset_quay_runtime_user }}
+      Delegate=yes
+      Environment=HOME={{ ocp_imageset_quay_runtime_home }}
+      Environment=XDG_RUNTIME_DIR=/run/user/%U
+      ExecStartPre=+/usr/bin/install -d -m 0700 -o {{ ocp_imageset_quay_runtime_user }}{#
+        #} -g {{ ocp_imageset_quay_runtime_user }} /run/user/%U
+
+- name: Require Quay to publish 80 and 443
+  ansible.builtin.command:
+    argv:  # yamllint disable-line rule:indentation
+      - "{{ ocp_imageset_quay_podman_executable }}"  # yamllint disable-line rule:indentation
+      - inspect
+      - "{{ ocp_imageset_quay_container_name }}"
+      - --format
+      - "{{ '{{json .NetworkSettings.Networks}} {{json .HostConfig.PortBindings}} {{.HostConfig.NetworkMode}}' }}"
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  register: quay_published_ports
+  changed_when: false
+
+- name: Reject host networking for Quay
+  ansible.builtin.assert:
+    that:  # yamllint disable-line rule:indentation
+      - ocp_imageset_quay_network_name in quay_published_ports.stdout  # yamllint disable-line rule:indentation
+      - "'80/tcp' in quay_published_ports.stdout"
+      - "'443/tcp' in quay_published_ports.stdout"
+      - not (quay_published_ports.stdout | trim).startswith('host ')
+    fail_msg: Quay must publish 80 and 443 on the Quay network and must not use the host network.
+
+- name: Inspect database and cache publishing
+  ansible.builtin.command:
+    argv:  # yamllint disable-line rule:indentation
+      - "{{ ocp_imageset_quay_podman_executable }}"  # yamllint disable-line rule:indentation
+      - inspect
+      - "{{ item }}"
+      - --format
+      - "{{ '{{json .NetworkSettings.Networks}} {{json .HostConfig.PortBindings}} {{.HostConfig.NetworkMode}}' }}"
+  environment:
+    EDGE_PODMAN_USER: "{{ ocp_imageset_quay_runtime_user | default('') }}"  # yamllint disable-line rule:indentation
+  loop:
+    - "{{ ocp_imageset_quay_db_container_name }}"  # yamllint disable-line rule:indentation
+    - "{{ ocp_imageset_quay_redis_container_name }}"
+  register: quay_private_ports
+  changed_when: false
+
+- name: Reject published database and cache ports
+  ansible.builtin.assert:
+    that:  # yamllint disable-line rule:indentation
+      - ocp_imageset_quay_network_name in item.stdout  # yamllint disable-line rule:indentation
+      - "'5432/tcp' not in item.stdout"
+      - "'6379/tcp' not in item.stdout"
+    fail_msg: PostgreSQL and Redis must use the Quay network and must not publish host ports.
+  loop: "{{ quay_private_ports.results }}"
+  loop_control:
+    label: "{{ item.item }}"  # yamllint disable-line rule:indentation
+
+- name: Configure systemd service for Quay container
+  ansible.builtin.systemd_service:
+   name: "container-{{ ocp_imageset_quay_container_name }}"
+   state: started
+   enabled: true
+   daemon_reload: true
+
+- name: Pause to allow the Quay container to initialize
+  ansible.builtin.pause:
+   minutes: 2

@@ -1,0 +1,8 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Create service component directory tree
+  import_tasks: service-component-dirs.yaml
+
+- name: Publish service component content
+  import_tasks: service-component-content.yaml

@@ -1,0 +1,415 @@
+name: edge
+hostname: edge
+# Site-specific keys (boot_drive_device, connections, site_cluster,
+# site_dhcp_hosts) live in group_vars/all/cluster.yml.
+container_images:
+  - name: quay-rhel9
+    image: registry.redhat.io/quay/quay-rhel9:v3.18.0
+    load: false
+    storage_dir: /var/lib/edge-images/quay
+  - name: postgresql
+    image: registry.access.redhat.com/hi/postgresql:latest
+    load: false
+    storage_dir: /var/lib/edge-images/postgresql
+  - name: valkey
+    image: registry.access.redhat.com/hi/valkey:latest
+    load: false
+    storage_dir: /var/lib/edge-images/valkey
+container_registry:
+  name: quay
+  image: registry.redhat.io/quay/quay-rhel9:v3.18.0
+  local_image: true
+  tls:
+    certificate: quay-ssl.cert
+    key: quay-ssl.key
+    ca_certificate: quay-ca-cert.pem
+  database:
+    name: postgresql-quay
+    image: registry.access.redhat.com/hi/postgresql:latest
+    local_image: true
+  cache:
+    name: redis-quay
+    image: registry.access.redhat.com/hi/valkey:latest
+    local_image: true
+  url_scheme: https
+  users:
+    - username: quayadmin
+      password: "{{ _edge_shared_password }}"
+      email: "quayadmin@localhost.localdomain"
+      type: human
+    - username: mirror_pull
+      password: "{{ _edge_shared_password }}"
+      email: "mirror_pull@localhost.localdomain"
+      type: human
+    - username: mirror_push
+      password: "{{ _edge_shared_password }}"
+      email: "mirror_push@localhost.localdomain"
+      type: human
+  orgs:
+    - name: ocp
+      teams:
+        - name: pull
+          role: member
+          members:
+            - username: mirror_pull
+        - name: push
+          role: creator
+          members:
+            - username: mirror_push
+applications:
+  semaphore:
+    service_username: semaphore
+    service_password: "{{ vault_semaphore_os_user_password_hash }}"
+    download_url: /var/www/html/pub/semaphoreui/semaphore/releases/download/v2.18.12/semaphore_community_2.18.12_linux_amd64.rpm
+    config_dir: /etc/semaphore
+    config_filename: config.json
+    restore_backup: true
+    backup_dir: /var/apps/semaphore/backup
+    backup_filename: semaphore-backup-edge.json
+    project_name: OCP
+    systemd_service: semaphore
+    url: "http://edge.{{ network.domain_name }}:3000"
+    port:
+      number: 3000
+      protocol: tcp
+    users:
+      admin:
+        username: admin
+databases:
+  mariadb:
+    root_password: "{{ _edge_shared_password }}"
+services:
+  dns:
+    server_ip: "{{ network.address }}.{{ network.hosts.edge_mirror_registry.ipv4_ip }}"
+    allow_query:
+      - localhost
+      - 10.88.0.0/16
+      - "{{ network.address }}.0/24"
+    forwarders:
+      # Example resolver. TEST-NET-1, not a site. Inventory replaces it.
+      - 192.0.2.1
+    zones:
+      - name: localhost
+        type: master
+        file: db.localhost
+        ttl: 3d
+        soa:
+          primary_nameserver: localhost.
+          email: root.localhost.
+          serial: 2026071101
+          refresh: 3h
+          retry: 1h
+          expire: 1w
+          minimum: 1h
+        nameservers:
+          - localhost.
+        records:
+          a:
+            - name: "@"
+              value: 127.0.0.1
+      - name: 0.0.127.in-addr.arpa
+        type: master
+        file: db.127.0.0
+        ttl: 3d
+        soa:
+          primary_nameserver: localhost.
+          email: root.localhost.
+          serial: 2026071101
+          refresh: 3h
+          retry: 1h
+          expire: 1w
+          minimum: 1h
+        nameservers:
+          - localhost.
+        records:
+          ptr:
+            - name: 1
+              value: localhost.
+      - name: "{{ network.domain_name }}"
+        type: master
+        file: "db.{{ network.domain_name }}"
+        ttl: 3d
+        soa:
+          primary_nameserver: "edge.{{ network.domain_name }}."
+          email: "root.edge.{{ network.domain_name }}."
+          serial: 2026071101
+          refresh: 3h
+          retry: 1h
+          expire: 1w
+          minimum: 1h
+        nameservers:
+          - "edge.{{ network.domain_name }}."
+        records:
+          a:
+            - name: gateway
+              value: "{{ network.address }}.1"
+            - name: api.ocp
+              value: "{{ network.address }}.221"
+            - name: api-int.ocp
+              value: "{{ network.address }}.221"
+            - name: "*.apps.ocp"
+              value: "{{ network.address }}.222"
+            - name: bootstrap
+              value: "{{ network.address }}.250"
+            - name: control1
+              value: "{{ network.address }}.249"
+            - name: control2
+              value: "{{ network.address }}.248"
+            - name: control3
+              value: "{{ network.address }}.247"
+            - name: control4
+              value: "{{ network.address }}.246"
+            - name: worker1
+              value: "{{ network.address }}.239"
+            - name: worker2
+              value: "{{ network.address }}.238"
+            - name: worker3
+              value: "{{ network.address }}.237"
+            - name: pickup
+              value: "{{ network.address }}.201"
+            - name: central
+              value: "{{ network.address }}.203"
+            - name: edge
+              value: "{{ network.address }}.{{ network.hosts.edge_mirror_registry.ipv4_ip }}"
+            - name: config
+              value: "{{ network.address }}.{{ network.hosts.edge_mirror_registry.ipv4_ip }}"
+            - name: seed
+              value: "{{ network.address }}.{{ network.hosts.seed.ipv4_ip }}"
+      - name: "{{ network.address_reverse }}.in-addr.arpa"
+        type: master
+        file: "db.{{ network.address }}"
+        ttl: 3d
+        soa:
+          primary_nameserver: "edge.{{ network.domain_name }}."
+          email: "root.edge.{{ network.domain_name }}."
+          serial: 2026071101
+          refresh: 3h
+          retry: 1h
+          expire: 1w
+          minimum: 1h
+        nameservers:
+          - "edge.{{ network.domain_name }}."
+        records:
+          ptr:
+            - name: "{{ network.hosts.seed.ipv4_ip }}"
+              value: "seed.{{ network.domain_name }}."
+            - name: 250
+              value: "bootstrap.{{ network.domain_name }}."
+            - name: 249
+              value: "control1.{{ network.domain_name }}."
+            - name: 248
+              value: "control2.{{ network.domain_name }}."
+            - name: 247
+              value: "control3.{{ network.domain_name }}."
+            - name: 246
+              value: "control4.{{ network.domain_name }}."
+            - name: 239
+              value: "worker1.{{ network.domain_name }}."
+            - name: 238
+              value: "worker2.{{ network.domain_name }}."
+            - name: 237
+              value: "worker3.{{ network.domain_name }}."
+            - name: 201
+              value: "pickup.{{ network.domain_name }}."
+            - name: 203
+              value: "central.{{ network.domain_name }}."
+            - name: "{{ network.hosts.edge_mirror_registry.ipv4_ip }}"
+              value: "edge.{{ network.domain_name }}."
+  dhcp:
+    subnets:
+      - address: "{{ network.address }}.0"
+        netmask: "{{ network.subnet_mask }}"
+        vlan_id: "{{ network.hosts.edge_mirror_registry.vlan_id }}"
+        range_start: "{{ network.address }}.80"
+        range_end: "{{ network.address }}.100"
+        gateway: "{{ network.address }}.{{ network.gateway_ipv4_ip }}"
+        domain: "{{ network.domain_name }}"
+        dns1: "{{ network.address }}.{{ network.hosts.edge_mirror_registry.ipv4_ip }}"
+        ntp: "{{ network.address }}.{{ network.hosts.edge_mirror_registry.ipv4_ip }}"
+        pxe_next_server: "{{ network.address }}.{{ network.hosts.edge_mirror_registry.ipv4_ip }}"
+        hosts: "{{ site_dhcp_hosts }}"
+ocp_tools:
+  oc:
+    - version: 4.20.36
+      download_url: /var/www/html/pub/openshift-v4/x86_64/clients/ocp/4.20.36/openshift-client-linux-amd64-rhel9.tar.gz
+      stage_dir: /opt/oc/4.20.36
+  oc_mirror:
+    - version: 4.20.36
+      download_url: /var/www/html/pub/openshift-v4/x86_64/clients/ocp/4.20.36/oc-mirror.rhel9.tar.gz
+      stage_dir: /opt/oc/4.20.36
+      workspace_dir: /var/ocp/4.20.36
+  installers:
+    - version: 4.20.36
+      platform: baremetal
+      method: agent_iso
+      installer_url: /var/www/html/pub/openshift-v4/x86_64/clients/ocp/4.20.36/openshift-install-rhel9-amd64.tar.gz
+      installer_filename: openshift-install-rhel9-amd64.tar.gz
+      rhcos_url: file:///var/www/html/pub/openshift-v4/x86_64/dependencies/rhcos/4.20/4.20.36/rhcos-4.20.36-x86_64-live-iso.x86_64.iso
+      rhcos_image_filename: rhcos-4.20.36-x86_64-live-iso.x86_64.iso
+ocp_imagesets:
+  - workspace_dir: /var/ocp/4.20.36
+    mirror: true
+    platform:
+      channels:
+      - name: stable-4.20
+        minVersion: 4.20.36
+        maxVersion: 4.20.36
+      graph: true
+    operators:
+      - catalog: registry.redhat.io/redhat/redhat-operator-index:v4.20
+        packages:
+          - name: loki-operator
+            channels:
+              - name: stable-6.6
+          - name: cluster-logging
+            channels:
+              - name: stable-6.6
+          - name: cluster-observability-operator
+            channels:
+              - name: stable
+          - name: local-storage-operator
+            channels:
+              - name: stable
+          - name: rhbk-operator
+            channels:
+              - name: stable-v26.6
+          - name: cincinnati-operator
+            channels:
+              - name: v1
+          - name: compliance-operator
+            channels:
+              - name: stable
+          - name: rhacs-operator
+            channels:
+              - name: stable
+          - name: odf-operator
+            channels:
+              - name: stable-4.20
+          - name: odf-dependencies
+            channels:
+              - name: stable-4.20
+          - name: mcg-operator
+            channels:
+              - name: stable-4.20
+          - name: ocs-operator
+            channels:
+              - name: stable-4.20
+          - name: ocs-client-operator
+            channels:
+              - name: stable-4.20
+          - name: ocs-csi-addons-operator
+            channels:
+              - name: stable-4.20
+          - name: odr-cluster-operator
+            channels:
+              - name: stable-4.20
+          - name: odr-hub-operator
+            channels:
+              - name: stable-4.20
+          - name: recipe
+            channels:
+              - name: stable-4.20
+          - name: rook-ceph-operator
+            channels:
+              - name: stable-4.20
+          - name: odf-external-snapshotter-operator
+            channels:
+              - name: stable-4.20
+          - name: odf-prometheus-operator
+            channels:
+              - name: stable-4.20
+          - name: cephcsi-operator
+            channels:
+              - name: stable-4.20
+          - name: advanced-cluster-management
+            channels:
+              - name: release-2.17
+          - name: multicluster-engine
+            channels:
+              - name: stable-2.17
+          - name: mta-operator
+            channels:
+              - name: stable-v8.3
+          - name: mtc-operator
+            channels:
+              - name: release-v1.8
+          - name: redhat-oadp-operator
+            channels:
+              - name: stable
+          - name: mtv-operator
+            channels:
+              - name: release-v2.12
+          - name: kubevirt-hyperconverged
+            channels:
+              - name: stable
+          - name: kubernetes-nmstate-operator
+            channels:
+              - name: stable
+      - catalog: registry.redhat.io/redhat/community-operator-index:v4.20
+        packages:
+          - name: cert-manager
+            channels:
+              - name: stable
+          - name: grafana-operator
+            channels:
+              - name: v5
+ocp_cluster:
+  name: ocp
+  platform: baremetal
+  installer_dir: /opt/ocp/baremetal/4.20.36
+  install_dir: /opt/ocp/baremetal/4.20.36/install
+  agent_iso_stage_dir: /var/www/html/pub
+  agent_config_template: "{{ config_root_path }}/cluster-install/ocp-metal-agent-config.j2"
+  imageset_resources_dir: /var/ocp/4.20.36/working-dir/cluster-resources
+  fips: true
+  api_ip: "{{ site_cluster.api_ip }}"
+  apps_ip: "{{ site_cluster.apps_ip }}"
+  pull_secret: "{{ site_cluster.pull_secret | default('') }}"
+  ssh_key: "{{ site_cluster.ssh_key | default('') }}"
+  additional_trust_bundle: "{{ site_cluster.additional_trust_bundle | default({'policy': none, 'certificate': none}) }}"
+  nodes: "{{ site_cluster.nodes }}"
+  operator_catalog_sources:
+    - name: cs-community-operator-index-v4-20
+      namespace: openshift-marketplace
+      poll_interval: 10m
+    - name: cs-redhat-operator-index-v4-20
+      namespace: openshift-marketplace
+      poll_interval: 10m
+  operators:
+    - name: OSUS
+      package: cincinnati-operator
+      namespace: openshift-update-service
+      target_namespaces:
+        - openshift-update-service
+      config:
+        ocp_graph_data_image_path: ocp/openshift/graph-image:latest
+        ocp_releases_path: ocp/openshift/release-images
+        update_service_name: edge-registry
+    - name: Compliance
+      package: compliance-operator
+      namespace: openshift-compliance
+      target_namespaces:
+        - openshift-compliance
+    - name: Advanced Cluster Security
+      package: rhacs-operator
+      namespace: rhacs-operator
+      target_namespaces: []
+    - name: Advanced Cluster Management
+      package: advanced-cluster-management
+      namespace: open-cluster-management
+      target_namespaces:
+        - open-cluster-management
+    - name: Local Storage
+      package: local-storage-operator
+      namespace: openshift-local-storage
+      target_namespaces:
+        - openshift-local-storage
+    - name: ODF
+      package: odf-operator
+      namespace: openshift-storage
+      target_namespaces:
+        - openshift-storage
+    - name: Loki
+      package: loki-operator
+      namespace: openshift-operators-redhat
+      target_namespaces: []

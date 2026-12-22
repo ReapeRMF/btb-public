@@ -1,0 +1,97 @@
+- name: Warn when discovery still uses the example site defaults
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: hw_discovery is using example defaults
+      (192.0.2.10, NIC example0, DHCP 192.0.2.100-192.0.2.200).
+      These are documentation addresses, not a site.
+      Set genesisIp, genesisNic, and the DHCP pool in inventory.
+  when: >-
+    bastion_ip == '192.0.2.10'
+    or dhcp_interface == 'example0'
+    or dhcp_subnet == '192.0.2.0'
+
+- name: Mode A - Compile Stateless IPA RAMdisk Image
+  ansible.builtin.include_tasks: build-ipa.yml
+  when: build_ipa_image | default(false) | bool
+
+- name: Mode B - Legacy In-Band Live OS Probing
+  block:
+    - name: Ensure target node system facts are freshly populated
+      ansible.builtin.setup:
+        gather_subset:
+          - hardware
+          - virtual
+
+    - name: Load active IPMI system interface kernel modules
+      community.general.modprobe:
+        name: "{{ item }}"
+        state: present
+      loop:
+        - ipmi_msghandler
+        - ipmi_si
+        - ipmi_devintf
+      failed_when: false
+
+    - name: Query local BMC system interface driver for LAN topologies
+      ansible.builtin.command: ipmitool lan print 1
+      register: ipmi_lan_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Parse local management channel layout metrics into temporary variables
+      ansible.builtin.set_fact:
+        local_bmc_ip: "{{ ipmi_lan_raw.stdout | regex_search('IP Address\\s+:\\s+([0-9.]+)', '\\1') | default(none, true) }}"  # yamllint disable-line rule:line-length
+        local_bmc_mac: "{{ ipmi_lan_raw.stdout | regex_search('MAC Address\\s+:\\s+([0-9a-fA-F:]+)', '\\1') | default(none, true) }}"  # yamllint disable-line rule:line-length
+
+    # --- NEW: GATHER TELEMETRY FIELD BACKLOGS FOR LIVE PROBING MODE ---
+    - name: Query UEFI Boot Order Sequence
+      ansible.builtin.shell: efibootmgr 2>/dev/null | grep -i "BootOrder" | cut -d' ' -f2 || echo "unknown"
+      register: live_boot_sequence
+      changed_when: false
+      failed_when: false
+
+    - name: Query Active UEFI Boot Target
+      ansible.builtin.shell: efibootmgr 2>/dev/null | grep -i "BootCurrent" | cut -d' ' -f2 || echo "unknown"
+      register: live_active_boot_target
+      changed_when: false
+      failed_when: false
+
+    - name: Query Processor Microcode Patch Version
+      ansible.builtin.shell: grep -m1 -i "microcode" /proc/cpuinfo | awk '{print $3}' || echo "unknown"
+      register: live_cpu_microcode
+      changed_when: false
+      failed_when: false
+
+    # --- FLUSH THE COMPLETE SYNCHRONIZED METRIC DATA PACKET TO BACKEND ---
+    - name: Stream complete unified hardware inventory report packet to permanent storage
+      ansible.builtin.uri:
+        url: "{{ collector_api_url }}"
+        method: POST
+        body_format: json
+        body:
+          primary_id: "{{ ansible_facts['product_uuid'] | default(ansible_facts['product_serial'] | default(local_bmc_mac | default('UNKNOWN', true)), true) }}"  # yamllint disable-line rule:line-length
+          serial_number: "{{ ansible_facts['product_serial'] | default('UNKNOWN') }}"
+          manufacturer: "{{ ansible_facts['product_vendor'] | default('UNKNOWN') }}"
+          system:
+            uuid: "{{ ansible_facts['product_uuid'] | default('', true) }}"
+            serial: "{{ ansible_facts['product_serial'] | default('', true) }}"
+          cpu_count: "{{ ansible_facts['processor_vcpus'] | default(0) }}"
+          ram_total_mb: "{{ ansible_facts['memtotal_mb'] | default(0) }}"
+          os_architecture: "{{ ansible_facts['architecture'] | default('UNKNOWN') }}"
+
+          # Synced modern telemetry fields
+          boot_sequence: "{{ live_boot_sequence.stdout | trim }}"
+          active_boot_target: "{{ live_active_boot_target.stdout | trim }}"
+          cpu_microcode: "{{ live_cpu_microcode.stdout | trim }}"
+
+          # Additive BMC metrics
+          management_ip: "{{ local_bmc_ip }}"
+          management_mac: "{{ local_bmc_mac }}"
+          discovery_method: "{{ 'In-Band IPMI' if local_bmc_ip is not none else 'Standard OS Probing' }}"
+        status_code: 200
+      register: collector_report_response
+      retries: 5
+      delay: 3
+      until: collector_report_response.status == 200
+      changed_when: true
+  when: not (build_ipa_image | default(false) | bool)

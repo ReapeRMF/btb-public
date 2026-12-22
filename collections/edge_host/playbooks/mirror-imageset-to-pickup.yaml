@@ -1,0 +1,32 @@
+- hosts: mirror_registry_pickup
+  become: true
+
+  vars_files:
+    # Defined in group_vars/all/site.yml
+    - "{{ global_vars_file }}"
+    # Defined in host_vars/pickup.yaml
+    - "{{ pickup_vars_file }}"
+
+  tasks:
+    - name: Apply ocp_imageset_mirror_imageset role
+      ansible.builtin.include_role:
+        name: ocp_imageset_mirror_imageset
+      vars:
+        ocp_imageset_mirror_imageset_mode: >-
+          {{ mirror_imageset_mode if mirror_imageset_mode is defined
+          else 'm2d' }}
+        ocp_imageset_mirror_imageset_cache_dir: >-
+          {{ mirror_imageset_cache_dir if mirror_imageset_cache_dir is defined
+          else (item.workspace_dir ~ '/cache') }}
+        ocp_imageset_mirror_imageset_tmp_dir: >-
+          {{ mirror_imageset_tmp_dir if mirror_imageset_tmp_dir is defined
+          else '/opt' }}
+        ocp_imageset_mirror_imageset_config_file: >-
+          {{ mirror_imageset_config_file if mirror_imageset_config_file is defined
+          else (item.workspace_dir ~ '/ocp-isc.yaml') }}
+        ocp_imageset_mirror_imageset_destination: >-
+          {{ mirror_imageset_destination if mirror_imageset_destination is defined
+          else ('file://' ~ item.workspace_dir) }}
+      # Loop through the array of image sets defined in the pickup_vars file
+      loop: "{{ ocp_imagesets }}"
+      when: item.mirror is true

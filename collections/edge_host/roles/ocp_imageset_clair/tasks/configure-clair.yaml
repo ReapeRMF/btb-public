@@ -1,0 +1,8 @@
+---
+# Clair configuration tasks are not in this tree. The import has to
+# resolve, and a run still stops instead of pretending Clair is configured.
+- name: Refuse Clair configuration until its tasks exist
+  ansible.builtin.fail:
+    msg: >-
+      configure-clair.yaml has no Clair configuration tasks.
+      This role does not configure Clair.

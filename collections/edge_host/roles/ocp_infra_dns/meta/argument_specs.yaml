@@ -1,0 +1,117 @@
+argument_specs:
+  main:
+    author:
+      - Dave Cushman
+    options:
+      ocp_infra_dns_tsig_algorithm:
+        type: "str"
+        default: hmac-sha512
+        description:
+          - "Encryption algorithm used when generating TSIG key."
+      ocp_infra_dns_tsig_key_name:
+        type: "str"
+        default: dns-tsig
+        description:
+          - "Name to give the key when generating TSIG key."
+      ocp_infra_dns_tsig_key_filename:
+        type: "str"
+        default: dns-tsig.key
+        description:
+          - "Name of the file when saving the generated TSIG key."
+      ocp_infra_dns_allow_query:
+        type: "list"
+        elements: "str"
+        default:
+          - localhost
+        description:
+          - "List of hosts/networks allowed to query the server."
+      ocp_infra_dns_forwarders:
+        type: "list"
+        elements: "str"
+        default:
+          - 8.8.8.8
+        description:
+          - "List of target hosts to forward requests not resolvable in local zones."
+      ocp_infra_dns_zones:
+        type: "list"
+        elements: "dict"
+        default: []
+        description:
+          - "List of zones to manage."
+        options:
+          name:
+            type: "str"
+            description:
+              - "Name of the zone."
+          type:
+            type: "str"
+            description:
+              - "Type of zone (i.e., master, slave, forward, etc.)."
+          file:
+            type: "str"
+            description:
+              - "Name of the zone configuration file."
+          ttl:
+            type: "str"
+            description:
+              - "Default time-to-live (TTL) of the zone configuration."
+          soa:
+            type: "dict"
+            default:
+              primary_nameserver: seed.example.internal.
+              email: root.seed.example.internal.
+              serial: 2026071101
+              refresh: 3h
+              retry: 1h
+              expire: 1w
+              minimum: 1h
+            description:
+              - "Start of authority (SOA) record for the zone."
+            options:
+              primary_nameserver:
+                type: "str"
+                default: seed.example.internal.
+                description:
+                  - "Primary nameserver for the zone."
+              email:
+                type: "str"
+                default: root@seed.example.internal.
+                description:
+                  - "Administrator email address."
+              serial:
+                type: "str"
+                default: 2026071101
+                description:
+                  - "Serial number of the zone file."
+              refresh:
+                type: "str"
+                default: 3h
+                description:
+                  - "Refresh value for secondary zones to poll for updates."
+              retry:
+                type: "str"
+                default: 1h
+                description:
+                  - "Value for secondary zones to retry polling for updates after failures."
+              expire:
+                type: "str"
+                default: 1w
+                description:
+                  - "Value for secondary zones to serve records after losing contact with the primary."
+              minimum:
+                type: "str"
+                default: 1h
+                description:
+                  - "Value for negative caching TTL."
+          nameservers:
+            type: "list"
+            default:
+              - seed.example.internal.
+            description:
+              - "List of zone nameservers"
+          records:
+            type: "dict"
+            default:
+              a:
+            description:
+              - "List of record types for the zone."

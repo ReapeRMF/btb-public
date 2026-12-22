@@ -1,0 +1,12 @@
+---
+# Standalone example, after the nodes booted the agent ISO:
+#   ansible-playbook -i examples/hosts.yml examples/playbook.yml
+- name: Wait for the OpenShift install
+  hosts: ocp_install_wait
+  become: true
+  gather_facts: false
+  roles:
+    - role: ocp_cluster_install_wait
+      vars:
+        ocp_cluster_install_wait_timeout_minutes: 120
+        ocp_cluster_install_wait_resume_count: 1

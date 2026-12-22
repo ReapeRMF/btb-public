@@ -1,0 +1,15 @@
+---
+# ansible-galaxy collection download rewrites requirements.yml with only
+# the collection it just fetched. Kickstart installs from this file with
+# --offline, so the file has to name every tarball in the directory.
+
+- name: Write the offline collection requirements file
+  ansible.builtin.copy:
+    dest: "{{ drive_stage }}/html/pub/ansible/collections/requirements.yml"
+    mode: "0644"
+    content: |
+      collections:
+      {% for item in host_collections %}
+      - name: {{ item.namespace }}-{{ item.name }}-{{ item.version }}.tar.gz
+        version: "{{ item.version }}"
+      {% endfor %}

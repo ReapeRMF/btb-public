@@ -1,0 +1,34 @@
+---
+# hw_discovery role defaults
+# These are the values used if not overridden in group_vars or host_vars.
+
+pxe_http_root: /var/www/html
+# Standalone default. Host httpd listens on 8080. Port 80 is Quay.
+# The collector listens on collector_port. These two ports stay different.
+# deploy_airgap_bastion.yml asserts this equals isc_dhcpd_ipxe_http_port
+# and passes that one port to both roles.
+pxe_http_port: 8080
+pxe_ipxe_http_dir: "{{ pxe_http_root }}/ipxe"
+pxe_ipxe_menu_path: "{{ pxe_ipxe_http_dir }}/boot.ipxe"
+# Appended to every discovery kernel line, before BOOTIF. tty0 is the
+# local console. ttyS0,115200 is the iLO virtual serial. The menu
+# template adds BOOTIF=01-${netX/mac:hexhyp} after this value.
+hw_discovery_kernel_console: "console=tty0 console=ttyS0,115200"
+ipa_output_dir: "{{ pxe_http_root }}/discovery"
+# CentOS Stream 9 tree with BaseOS and AppStream. The ramdisk build
+# mounts this path into the IPA builder container.
+ipa_localrepo_dir: /mnt/localrepo
+ipa_builder_image: local/ipa-builder:latest
+ipa_release: "9-stream"
+# The installed host does not build the ramdisk. Build the Builder does,
+# before the drive is written. Set this true only for that build.
+build_ipa_image: false
+collector_port: 5000
+collector_api_url: "http://{{ bastion_ip }}:{{ collector_port }}/api/inventory"
+# Example bastion. TEST-NET-1, not a site. genesisIp replaces it.
+bastion_ip: "{{ genesisIp | default(ansible_default_ipv4.address | default('192.0.2.10', true), true) }}"
+
+# genesisNic from inventory replaces the example NIC. ocp_infra_isc_dhcpd
+# owns the DHCP pool. These two values only feed the example-site warning.
+dhcp_interface: "{{ genesisNic | default('example0', true) }}"
+dhcp_subnet: 192.0.2.0

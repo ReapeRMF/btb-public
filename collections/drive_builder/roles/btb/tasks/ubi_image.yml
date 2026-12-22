@@ -1,0 +1,51 @@
+---
+# Make the UBI9 image recorded in manifest/image-digests.txt available
+# locally. oc-mirror (imageset.yml) and the trimmed reposync selection
+# (reposync_select.yml) run in it. Sets btb_ubi_digest and
+# btb_ubi_image (the image by digest).
+
+- name: Look up the recorded UBI9 digest
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/image_digest.py"
+      - "{{ btb_root }}/manifest/image-digests.txt"
+      - registry.access.redhat.com/ubi9/ubi:latest
+  register: btb_ubi_digest
+  changed_when: false
+  check_mode: false
+
+- name: Check for the pinned UBI9 image
+  ansible.builtin.command:
+    argv:
+      - podman
+      - image
+      - exists
+      - "registry.access.redhat.com/ubi9/ubi@{{ btb_ubi_digest.stdout }}"
+  register: btb_ubi_present
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Pull UBI9 by the recorded digest
+  ansible.builtin.command:
+    argv:
+      - podman
+      - pull
+      - "registry.access.redhat.com/ubi9/ubi@{{ btb_ubi_digest.stdout }}"
+  register: btb_ubi_pull
+  changed_when: btb_ubi_pull.rc == 0
+  when: btb_ubi_present.rc != 0
+
+- name: Tag the pinned UBI9 image
+  ansible.builtin.command:
+    argv:
+      - podman
+      - tag
+      - "registry.access.redhat.com/ubi9/ubi@{{ btb_ubi_digest.stdout }}"
+      - registry.access.redhat.com/ubi9/ubi:latest
+  changed_when: btb_ubi_pull is changed
+
+- name: Remember the pinned UBI9 image reference
+  ansible.builtin.set_fact:
+    btb_ubi_image: "registry.access.redhat.com/ubi9/ubi@{{ btb_ubi_digest.stdout }}"

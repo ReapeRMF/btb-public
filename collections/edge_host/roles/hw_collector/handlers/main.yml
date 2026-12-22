@@ -1,0 +1,6 @@
+---
+- name: Restart hw-interrogator
+  ansible.builtin.systemd_service:
+    name: hw-interrogator
+    state: restarted
+    daemon_reload: true

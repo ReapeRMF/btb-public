@@ -1,0 +1,7 @@
+---
+galaxy_info:
+  author: ReapeRMF
+  description: Build a removable RHEL edge install drive from online sources.
+  license: MIT-0
+  min_ansible_version: "2.16"
+dependencies: []

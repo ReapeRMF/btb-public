@@ -1,0 +1,19 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_libvirt_deprecated_names:
+  - libvirt_vms
+
+ocp_infra_libvirt_vms: "{{ libvirt_vms | default(_ocp_infra_libvirt_vms_default) }}"
+_ocp_infra_libvirt_vms_default:
+  - name: demo-vm
+    autostart: true
+    memory: 4096
+    vcpus: 2
+    disk_size: 100
+    network_bridge: br0
+    osinfo:
+      name: rhel9-unknown
+    pxe: true

@@ -1,0 +1,13 @@
+---
+# Partition the named disk and copy the stage onto it.
+# Refuses the disk that holds /. Asks for yes before erasing.
+# Not run by site.yml.
+# After yes, scripts/as-root.sh runs the writer once.
+# sudo is used when it works. Otherwise one pkexec prompt is used.
+- name: Assemble a boot drive
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: btb
+      vars:
+        btb_action: assemble

@@ -1,0 +1,97 @@
+---
+# The client binary is a RHEL 9 build. It needs libgpgme.so.11.
+# This host's libgpgme is newer, so oc-mirror runs in ubi9.
+# The image is the digest recorded for ubi9/ubi:latest.
+# SELinux labeling is disabled for this one container
+# (--security-opt label=disable, as build-ipa.yml does), so the volumes are
+# not relabeled with :Z on every attempt. :Z rewrote the label of the whole
+# cache, the dest tree, and the repo files each time. The container uses
+# the default network. Output is copied to cache/logs/oc-mirror-<version>.log
+# (scripts/run-logged.sh), so a long mirror can be followed with tail -f.
+# This binary parses REGISTRY_AUTH_FILE as local-storage YAML. Pass
+# --authfile instead. The cache stays on disk, and a failed mirror is
+# tried again so the next attempt continues from that cache.
+
+- name: Make the pinned UBI9 image available
+  ansible.builtin.include_tasks: ubi_image.yml
+
+- name: Require the unpacked oc-mirror binary
+  ansible.builtin.stat:
+    path: "{{ cache_dir }}/bin/{{ item.version }}/oc-mirror"
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "{{ item.version }}"
+  register: btb_oc_mirror_bin
+
+- name: Stop when oc-mirror was not unpacked
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.executable | default(false)
+    fail_msg: >-
+      {{ item.stat.path | default(item.invocation.module_args.path) }}
+      is missing. The OpenShift client archive unpacks it.
+  loop: "{{ btb_oc_mirror_bin.results }}"
+  loop_control:
+    label: "{{ item.item.version }}"
+
+- name: Create the oc-mirror cache for each release
+  ansible.builtin.file:
+    path: "{{ cache_dir }}/oc-mirror/{{ item.version }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "{{ item.version }}"
+
+- name: Say where the oc-mirror output goes
+  ansible.builtin.debug:
+    msg: >-
+      oc-mirror for {{ item.version }} can run for hours. Follow it with
+      tail -f {{ cache_dir }}/logs/oc-mirror-{{ item.version }}.log
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "{{ item.version }}"
+
+# Only the auth file path is passed, never its contents, so the output is
+# not hidden. A failure shows oc-mirror's own error.
+- name: Mirror each release with oc-mirror v2
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/run-logged.sh"
+      - "{{ cache_dir }}/logs/oc-mirror-{{ item.version }}.log"
+      - --
+      - podman
+      - run
+      - --rm
+      - --security-opt
+      - label=disable
+      - --volume
+      - "{{ _pull_secret_runtime_path | default(pull_secret_file) }}:/auth/auth.json:ro"
+      - --volume
+      - "{{ cache_dir }}/bin/{{ item.version }}/oc-mirror:/usr/local/bin/oc-mirror:ro"
+      - --volume
+      - "{{ btb_root }}/{{ item.imageset }}:/config/ocp-isc.yaml:ro"
+      - --volume
+      - "{{ drive_stage }}/imageset/{{ item.version }}:/dest"
+      - --volume
+      - "{{ cache_dir }}/oc-mirror/{{ item.version }}:/cache"
+      - registry.access.redhat.com/ubi9/ubi:latest
+      - oc-mirror
+      - --v2
+      - --authfile
+      - /auth/auth.json
+      - --cache-dir
+      - /cache
+      - --config
+      - /config/ocp-isc.yaml
+      - file:///dest
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "{{ item.version }}"
+  register: btb_mirror
+  changed_when: btb_mirror.rc == 0
+  retries: 3
+  delay: 45
+  until: btb_mirror.rc == 0

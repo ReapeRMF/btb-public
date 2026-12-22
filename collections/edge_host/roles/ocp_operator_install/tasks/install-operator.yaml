@@ -1,0 +1,86 @@
+- name: Create {{ ocp_operator_install_name }} Operator Namespace
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_install_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_install_kubeconfig_filename }}"
+    api_version: v1
+    state: present
+    kind: Namespace
+    name: "{{ ocp_operator_install_namespace }}"
+
+- name: Create {{ ocp_operator_install_name }} Operator Group
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_install_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_install_kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1
+    kind: OperatorGroup
+    definition:
+      metadata:
+        name: "{{ ocp_operator_install_namespace }}-group"
+        namespace: "{{ ocp_operator_install_namespace }}"
+      spec:
+        targetNamespaces: "{{ ocp_operator_install_target_namespaces }}"
+
+- name: Get PackageManifest for {{ ocp_operator_install_name }} Operator
+  kubernetes.core.k8s_info:
+    validate_certs: "{{ ocp_operator_install_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_install_kubeconfig_filename }}"
+    api_version: packages.operators.coreos.com/v1
+    kind: PackageManifest
+    namespace: openshift-marketplace
+    name: "{{ ocp_operator_install_package }}"
+  register: operator_package_manifest
+
+- name: Set Subscription Values for {{ ocp_operator_install_name }} Operator
+  ansible.builtin.set_fact:
+    current_csv: "{{ operator_package_manifest.resources[0].status.channels[-1].currentCSV }}"
+    channel: "{{ operator_package_manifest.resources[0].status.channels[-1].name }}"
+    package_name: "{{ operator_package_manifest.resources[0].status.packageName }}"
+    catalog_source: "{{ operator_package_manifest.resources[0].status.catalogSource }}"
+    catalog_source_namespace: "{{ operator_package_manifest.resources[0].status.catalogSourceNamespace }}"
+
+- name: Create {{ ocp_operator_install_name }} Operator Subscription
+  kubernetes.core.k8s:
+    validate_certs: "{{ ocp_operator_install_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_install_kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1alpha1
+    kind: Subscription
+    definition:
+      metadata:
+        name: "{{ ocp_operator_install_package }}"
+        namespace: "{{ ocp_operator_install_namespace }}"
+      spec:
+        channel: "{{ channel }}"
+        installPlanApproval: Automatic
+        name: "{{ package_name }}"
+        source: "{{ catalog_source }}"
+        sourceNamespace: "{{ catalog_source_namespace }}"
+        startingCSV: "{{ current_csv }}"
+
+- name: Check if {{ ocp_operator_install_name }} Operator CSV Exists
+  kubernetes.core.k8s_info:
+    validate_certs: "{{ ocp_operator_install_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_install_kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1alpha1
+    kind: ClusterServiceVersion
+    namespace: "{{ ocp_operator_install_namespace }}"
+    name: "{{ current_csv }}"
+  register: csv_exists
+  failed_when: false
+  until: csv_exists.resources | length > 0
+  retries: 30
+  delay: 10
+  timeout: 300
+
+- name: Check {{ ocp_operator_install_name }} Operator CSV Status
+  kubernetes.core.k8s_info:
+    validate_certs: "{{ ocp_operator_install_oc_validate_cert }}"
+    kubeconfig: "{{ ocp_operator_install_kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1alpha1
+    kind: ClusterServiceVersion
+    namespace: "{{ ocp_operator_install_namespace }}"
+    name: "{{ current_csv }}"
+  register: csv
+  until: "'Succeeded' == csv.resources[0].status.phase"
+  retries: 30
+  delay: 10
+  timeout: 300

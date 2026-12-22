@@ -1,0 +1,17 @@
+---
+argument_specs:
+  main:
+    short_description: Run the hw-interrogator hardware collector.
+    description:
+      - hw_collector_enabled defaults to true, which matches the current install.
+      - When false, do not install the collector or publish its ISO.
+      - This spec lists the flag only. The rest of the role interface is a follow-up.
+    options:
+      hw_collector_enabled:
+        type: bool
+        required: false
+        default: true
+        description: >-
+          Run the hw-interrogator collector.
+          When false, skip the collector service and its ISO.
+          The on-media bundle name stays hw-interrogator.

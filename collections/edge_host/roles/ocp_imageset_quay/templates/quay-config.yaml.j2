@@ -1,0 +1,35 @@
+BUILDLOGS_REDIS:
+    host: {{ ocp_imageset_quay_redis_container_name }}
+    password: {{ ocp_imageset_quay_redis_password }}
+    port: 6379
+CREATE_NAMESPACE_ON_PUSH: true
+{% if _quay_database_secret_key is defined %}
+DATABASE_SECRET_KEY: {{ _quay_database_secret_key }}
+{% else %}
+DATABASE_SECRET_KEY: {{ lookup('ansible.builtin.password', ocp_imageset_quay_local_config_dir ~ '/.database_secret_key length=64 chars=hexdigits') }}
+{% endif %}
+DB_URI: postgresql://{{ ocp_imageset_quay_db_username }}:{{ ocp_imageset_quay_db_password }}@{{ ocp_imageset_quay_db_container_name }}:5432/quay
+DISTRIBUTED_STORAGE_CONFIG:
+    default:
+        - LocalStorage
+        - storage_path: /datastorage/registry
+DISTRIBUTED_STORAGE_DEFAULT_LOCATIONS: []
+DISTRIBUTED_STORAGE_PREFERENCE:
+    - default
+FEATURE_MAILING: false
+FEATURE_USER_INITIALIZE: true
+AUTHENTICATION_TYPE: Database
+{% if _quay_secret_key is defined %}
+SECRET_KEY: {{ _quay_secret_key }}
+{% else %}
+SECRET_KEY: {{ lookup('ansible.builtin.password', ocp_imageset_quay_local_config_dir ~ '/.secret_key length=64 chars=hexdigits') }}
+{% endif %}
+SERVER_HOSTNAME: {{ ocp_imageset_quay_server_fqdn }}
+PREFERRED_URL_SCHEME: {{ ocp_imageset_quay_preferred_url_scheme }}
+SETUP_COMPLETE: true
+SUPER_USERS:
+    - quayadmin
+USER_EVENTS_REDIS:
+    host: {{ ocp_imageset_quay_redis_container_name }}
+    password: {{ ocp_imageset_quay_redis_password }}
+    port: 6379

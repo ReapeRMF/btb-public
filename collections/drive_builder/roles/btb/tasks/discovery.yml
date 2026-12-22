@@ -1,0 +1,255 @@
+---
+# The ramdisk is built here. The virtual-media ISO is built by the host
+# service from the kernel and initrd inside the image, using the host's
+# own address.
+#
+# cache/ is scratch for this build. It is not copied to the host.
+# A CentOS tree at cache/centos-<centos_stream_version> is used when both
+# BaseOS and AppStream repodata are present. Otherwise the connected
+# builder downloads CentOS Stream packages from the mirrors. Do not point
+# this at a RHEL tree. centos_stream_version stream9 selects IPA release
+# 9-stream. A saved hw-interrogator archive is left in place.
+
+- name: Build the hw-interrogator image when the collector is enabled
+  when: hw_collector_enabled | bool
+  block:
+    - name: Check the saved hw-interrogator image
+      ansible.builtin.include_tasks: archive_ready.yml
+      vars:
+        archive_list:
+          - html/pub/images/hw-interrogator/hw-interrogator-image.tar
+        archive_inputs: "{{ btb_build_inputs_hw_interrogator }}"
+
+    - name: Remember the hw-interrogator archive check
+      ansible.builtin.set_fact:
+        btb_hw_ready: "{{ btb_archive_ready }}"
+
+    - name: Build the discovery ramdisk and the hw-interrogator image
+      when: not btb_hw_ready
+      block:
+        - name: Record discovery build paths
+          ansible.builtin.set_fact:
+            btb_ipa_localrepo_dir: "{{ cache_dir }}/centos-{{ centos_stream_version }}"
+            btb_ipa_release: "{{ centos_stream_version | regex_replace('^stream', '') }}-stream"
+            btb_ipa_output_dir: "{{ cache_dir }}/hw-interrogator/ramdisk"
+            btb_ipa_build_cache_dir: "{{ cache_dir }}/ipa-hw-discovery"
+            btb_target_user: "{{ lookup('env', 'USER') | default('root', true) }}"
+            btb_hw_context: "{{ cache_dir }}/hw-interrogator/context"
+
+        - name: Check for a staged CentOS Stream tree
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          register: btb_ipa_repo_part
+          loop:
+            - "{{ btb_ipa_localrepo_dir }}/BaseOS/repodata/repomd.xml"
+            - "{{ btb_ipa_localrepo_dir }}/AppStream/repodata/repomd.xml"
+
+        - name: Use the staged tree only when both repositories are present
+          ansible.builtin.set_fact:
+            btb_ipa_offline: "{{ btb_ipa_repo_part.results | selectattr('stat.exists') | list | length == 2 }}"
+
+        - name: Check the saved IPA builder image
+          ansible.builtin.include_tasks: archive_ready.yml
+          vars:
+            archive_list:
+              - html/pub/images/hw-discovery/ipa-builder-image.tar
+            archive_inputs: "{{ btb_build_inputs_ipa_builder }}"
+
+        # The role is in this repo at
+        # collections/edge_host/roles/hw_discovery (btb_hw_discovery_role_dir).
+        - name: Require the hw_discovery role before building the interrogator
+          ansible.builtin.assert:
+            that:
+              - (btb_hw_discovery_role_dir ~ '/tasks/build-ipa.yml') is file
+            fail_msg: >-
+              The hw-interrogator build needs
+              {{ btb_hw_discovery_role_dir }}/tasks/build-ipa.yml before it
+              builds the IPA image. btb_hw_discovery_role_dir defaults to
+              collections/edge_host/roles/hw_discovery in this repository.
+              hw_collector_enabled does not replace a missing role.
+              When the flag is false, this build is skipped.
+
+        # build-ipa.yml runs the ramdisk build with
+        # containers.podman.podman_container.
+        - name: Require the containers.podman collection for the ramdisk build
+          ansible.builtin.command:
+            argv:
+              - ansible-galaxy
+              - collection
+              - list
+              - containers.podman
+              - --format
+              - json
+          register: btb_podman_collection
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Stop when containers.podman is not installed
+          ansible.builtin.assert:
+            that:
+              - btb_podman_collection.rc == 0
+              - "'containers.podman' in btb_podman_collection.stdout"
+            fail_msg: >-
+              The discovery ramdisk build needs the containers.podman
+              collection, and ansible-galaxy does not list it. Install it with
+              ansible-galaxy collection install -r collections/edge_host/requirements.yml
+              (pinned there), then run the build again. Nothing was built.
+
+        - name: Build the IPA builder image
+          ansible.builtin.command:
+            argv:
+              - podman
+              - build
+              - --tag
+              - local/ipa-builder:latest
+              - --file
+              - "{{ btb_root }}/build/ipa-builder/Containerfile"
+              - "{{ btb_root }}/build/ipa-builder"
+          register: btb_ipa_image_build
+          changed_when: btb_ipa_image_build.rc == 0
+          when: not btb_archive_ready
+
+        - name: Save the IPA builder image
+          ansible.builtin.command:
+            argv:
+              - podman
+              - save
+              - --format
+              - docker-archive
+              - --output
+              - "{{ drive_stage }}/html/pub/images/hw-discovery/ipa-builder-image.tar"
+              - local/ipa-builder:latest
+          register: btb_ipa_image_save
+          changed_when: btb_ipa_image_save.rc == 0
+          when: not btb_archive_ready
+
+        - name: Record the IPA builder build inputs
+          ansible.builtin.include_tasks: build_inputs_stamp.yml
+          vars:
+            archive_list:
+              - html/pub/images/hw-discovery/ipa-builder-image.tar
+            archive_inputs: "{{ btb_build_inputs_ipa_builder }}"
+          when: not btb_archive_ready
+
+        - name: Check for the loaded IPA builder image
+          ansible.builtin.command:
+            argv:
+              - podman
+              - image
+              - exists
+              - local/ipa-builder:latest
+          changed_when: false
+          failed_when: false
+          register: btb_ipa_builder_present
+
+        - name: Load the saved IPA builder image
+          ansible.builtin.command:
+            argv:
+              - podman
+              - load
+              - --input
+              - "{{ drive_stage }}/html/pub/images/hw-discovery/ipa-builder-image.tar"
+          register: btb_ipa_image_load
+          changed_when: btb_ipa_image_load.rc == 0
+          when: btb_ipa_builder_present.rc != 0
+
+        - name: Build the discovery ramdisk
+          ansible.builtin.include_role:
+            name: "{{ btb_hw_discovery_role_dir }}"  # noqa: role-name[path]
+            tasks_from: build-ipa.yml
+          vars:
+            ipa_release: "{{ btb_ipa_release }}"  # noqa: var-naming[no-role-prefix]
+            ipa_localrepo_dir: "{{ btb_ipa_localrepo_dir }}"  # noqa: var-naming[no-role-prefix]
+            ipa_output_dir: "{{ btb_ipa_output_dir }}"  # noqa: var-naming[no-role-prefix]
+            ipa_build_cache_dir: "{{ btb_ipa_build_cache_dir }}"  # noqa: var-naming[no-role-prefix]
+            target_user: "{{ btb_target_user }}"  # noqa: var-naming[no-role-prefix]
+            collector_api_url: "{{ btb_collector_api_url }}"  # noqa: var-naming[no-role-prefix]
+            ipa_offline: "{{ btb_ipa_offline }}"  # noqa: var-naming[no-role-prefix]
+
+        - name: Ensure the hw-interrogator build context exists
+          ansible.builtin.file:
+            path: "{{ btb_hw_context }}"
+            state: directory
+            mode: "0755"
+
+        - name: Stage the hw-interrogator image context
+          ansible.builtin.copy:
+            src: "{{ ansible_src }}/roles/hw_collector/files/{{ item }}"
+            dest: "{{ btb_hw_context }}/{{ item }}"
+            mode: "0644"
+          loop:
+            - collector.py
+            - gunicorn.conf.py
+            - report_adapter.py
+            - requirements.txt
+            - hw-interrogator-entrypoint.sh
+
+        - name: Stage the ramdisk in the image context
+          ansible.builtin.copy:
+            src: "{{ btb_ipa_output_dir }}/{{ item }}"
+            dest: "{{ btb_hw_context }}/{{ item }}"
+            mode: "0644"
+            remote_src: true
+          loop:
+            - vmlinuz
+            - initrd.img
+
+        - name: Stage the virtual-media ISO builder in the image context
+          ansible.builtin.copy:
+            src: "{{ btb_root }}/build/hw-interrogator/build-virtual-media-iso.sh"
+            dest: "{{ btb_hw_context }}/build-virtual-media-iso.sh"
+            mode: "0755"
+
+        - name: Build the hw-interrogator image
+          ansible.builtin.command:
+            argv:
+              - podman
+              - build
+              - --tag
+              - local/hw-interrogator:latest
+              - --file
+              - "{{ btb_root }}/build/hw-interrogator/Containerfile"
+              - "{{ btb_hw_context }}"
+          register: btb_hw_image_build
+          changed_when: btb_hw_image_build.rc == 0
+
+        - name: Ensure the hw-interrogator stage directory exists
+          ansible.builtin.file:
+            path: "{{ drive_stage }}/html/pub/images/hw-interrogator"
+            state: directory
+            mode: "0755"
+
+        - name: Save the hw-interrogator bundle image
+          ansible.builtin.command:
+            argv:
+              - podman
+              - save
+              - --format
+              - docker-archive
+              - --output
+              - "{{ drive_stage }}/html/pub/images/hw-interrogator/hw-interrogator-image.tar"
+              - local/hw-interrogator:latest
+          register: btb_hw_image_save
+          changed_when: btb_hw_image_save.rc == 0
+
+        - name: Record the hw-interrogator build inputs
+          ansible.builtin.include_tasks: build_inputs_stamp.yml
+          vars:
+            archive_list:
+              - html/pub/images/hw-interrogator/hw-interrogator-image.tar
+            archive_inputs: "{{ btb_build_inputs_hw_interrogator }}"
+
+        - name: Place the hw-interrogator start scripts on the drive stage
+          ansible.builtin.copy:
+            src: "{{ btb_root }}/collections/edge_host/roles/hw_collector/files/{{ item.name }}"
+            dest: "{{ drive_stage }}/html/pub/images/hw-interrogator/{{ item.name }}"
+            mode: "{{ item.mode }}"
+          loop:
+            - name: run-hw-interrogator.sh
+              mode: "0755"
+            - name: publish-hw-interrogator-iso.sh
+              mode: "0755"
+
+        - name: Read staged archives through to the end
+          ansible.builtin.include_tasks: check_archives.yml

@@ -1,0 +1,23 @@
+# BIND. Build with build/services/seed_build-services.sh.
+# The image is not started during the build.
+# Pinned to the digest in manifest/image-digests.txt.
+# The entrypoint starts as root so named can bind port 53, then drops
+# to the named user. A non-root USER would not be able to bind that port.
+FROM quay.io/centos/centos:stream9@sha256:99a7748660352b7d87e5689805ddafa6209d6019d0c5b642b5354656dff02be3
+
+# versions.yml leaves bind unpinned until a reposync records an NVR.
+# hadolint ignore=DL3041
+RUN dnf install -y bind \
+    && dnf clean all \
+    && id named
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh
+
+# CM-6 V-257949. extra_roles/rhel9 used to write this on the host.
+# The checker no longer does. The dns role reads this file out of the
+# image and writes it to /etc/NetworkManager/conf.d/10-stig.conf.
+COPY stig/10-stig.conf /usr/share/extra_roles/dns/10-stig.conf
+
+EXPOSE 53/tcp 53/udp
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

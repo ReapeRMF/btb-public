@@ -1,0 +1,11 @@
+- name: Place the rendered install-config.yaml
+  ansible.builtin.template:
+    src: ocp-metal-install-config.j2
+    dest: "{{ ocp_install_render_dir }}/install-config.yaml"
+    mode: "0644"
+
+- name: Place the rendered agent-config.yaml
+  ansible.builtin.template:
+    src: ocp-metal-agent-config.j2
+    dest: "{{ ocp_install_render_dir }}/agent-config.yaml"
+    mode: "0644"

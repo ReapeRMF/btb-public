@@ -1,0 +1,14 @@
+[Unit]
+Description=Configurator Hardware Collector
+After=network.target
+
+[Service]
+User={{ ocp_cluster_configurator_collector_user }}
+Group={{ ocp_cluster_configurator_collector_group }}
+WorkingDirectory={{ ocp_cluster_configurator_collector_app_dir }}
+ExecStart={{ ocp_cluster_configurator_collector_python_venv }}/bin/gunicorn -w 2 -b 0.0.0.0:{{ ocp_cluster_configurator_collector_port }} collector:app
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,36 @@
+# Pinned to the digest in manifest/image-digests.txt.
+# Stays root: diskimage-builder uses losetup and mkfs.
+# UBI9 is not a drop-in base for the CentOS IPA package set.
+FROM quay.io/centos/centos:stream9@sha256:99a7748660352b7d87e5689805ddafa6209d6019d0c5b642b5354656dff02be3
+
+# FIXED: Added --allowerasing to cleanly swap curl-minimal for full curl.
+# versions.yml leaves these packages unpinned until a reposync records NVRs.
+# hadolint ignore=DL3041
+RUN dnf install -y --allowerasing \
+    python3 \
+    python3-pip \
+    python3-devel \
+    gcc \
+    git \
+    tar \
+    xz \
+    curl \
+    qemu-img \
+    sudo \
+    kpartx \
+    procps-ng \
+    && dnf clean all
+
+# Versions match pins/versions.yml.
+ARG DISKIMAGE_BUILDER_VERSION=3.44.0
+ARG IPA_BUILDER_VERSION=7.4.0
+RUN pip3 install --no-cache-dir \
+    "diskimage-builder==${DISKIMAGE_BUILDER_VERSION}" \
+    "ironic-python-agent-builder==${IPA_BUILDER_VERSION}"
+
+# mkfs.ext4 is what diskimage-builder runs after losetup. It is not
+# pulled in by qemu-img or kpartx.
+# versions.yml leaves these packages unpinned until a reposync records NVRs.
+# hadolint ignore=DL3041
+RUN dnf install -y e2fsprogs parted dosfstools cpio \
+    && dnf clean all

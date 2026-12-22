@@ -1,0 +1,32 @@
+{
+  "example_bmc": "192.0.2.11",
+  "model": "ProLiant DL380 Gen11",
+  "serial": "EXAMPLE-GEN11-0001",
+  "manager_model": "iLO 6",
+  "firmware_version": "iLO 6 v1.58",
+  "bios": {
+    "PreBootNetwork": "Auto",
+    "PrebootNetworkEnvPolicy": "Auto",
+    "NicBoot1": "Disabled",
+    "NicBoot2": "Disabled",
+    "Slot1NicBoot1": "Disabled"
+  },
+  "secure_boot_enable": true,
+  "persistent_boot_config_order": [
+    "HD.Emb.1.1",
+    "NIC.LOM.1.1.IPv4",
+    "NIC.LOM.1.1.IPv6",
+    "NIC.FlexLOM.1.1.IPv4"
+  ],
+  "boot_sources": [
+    {"StructuredBootString": "HD.Emb.1.1", "BootString": "Embedded RAID 1"},
+    {"StructuredBootString": "NIC.LOM.1.1.IPv4", "BootString": "Embedded LOM 1 Port 1 IPv4"},
+    {"StructuredBootString": "NIC.LOM.1.1.IPv6", "BootString": "Embedded LOM 1 Port 1 IPv6"},
+    {"StructuredBootString": "NIC.FlexLOM.1.1.IPv4", "BootString": "FlexibleLOM 1 Port 1 IPv4"}
+  ],
+  "boot_override": {
+    "BootSourceOverrideEnabled": "Disabled",
+    "BootSourceOverrideTarget": "None",
+    "BootSourceOverrideMode": "UEFI"
+  }
+}

@@ -1,0 +1,43 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_central_mirror_registry_deprecated_names:
+  - central_mirror_registry_domain_name
+  - central_mirror_registry_ethernet_connection
+  - central_mirror_registry_ethernet_interface
+  - central_mirror_registry_netmask
+  - central_mirror_registry_network_address
+  - central_mirror_registry_network_dns1
+  - central_mirror_registry_network_dns2
+  - central_mirror_registry_network_gateway
+  - central_mirror_registry_ocp_config_staging_root_dir
+  - central_mirror_registry_ocp_online_pull_secret_filename
+  - central_mirror_registry_podman_authfile
+  - central_mirror_registry_server_fqdn
+  - central_mirror_registry_server_hostname
+  - central_mirror_registry_server_ip
+
+ocp_infra_central_mirror_registry_domain_name: "{{ central_mirror_registry_domain_name | default('example.internal') }}"
+ocp_infra_central_mirror_registry_server_fqdn: >-
+  {{ central_mirror_registry_server_fqdn | default('central.' ~ ocp_infra_central_mirror_registry_domain_name) }}
+ocp_infra_central_mirror_registry_podman_authfile: >-
+  {{ central_mirror_registry_podman_authfile | default('/root/.docker/config.json') }}
+
+ocp_infra_central_mirror_registry_ocp_config_staging_root_dir: >-
+  {{ central_mirror_registry_ocp_config_staging_root_dir | default('/var/ocp-config/ocp/dev/baremetal') }}
+ocp_infra_central_mirror_registry_ocp_online_pull_secret_filename: >-
+  {{ central_mirror_registry_ocp_online_pull_secret_filename
+     | default(ocp_infra_central_mirror_registry_ocp_config_staging_root_dir ~ '/imageset/pull-secret') }}
+
+# Inputs with no default. The plays set them, or the caller passes them.
+ocp_infra_central_mirror_registry_ethernet_connection: "{{ central_mirror_registry_ethernet_connection }}"
+ocp_infra_central_mirror_registry_ethernet_interface: "{{ central_mirror_registry_ethernet_interface }}"
+ocp_infra_central_mirror_registry_netmask: "{{ central_mirror_registry_netmask }}"
+ocp_infra_central_mirror_registry_network_address: "{{ central_mirror_registry_network_address }}"
+ocp_infra_central_mirror_registry_network_dns1: "{{ central_mirror_registry_network_dns1 }}"
+ocp_infra_central_mirror_registry_network_dns2: "{{ central_mirror_registry_network_dns2 }}"
+ocp_infra_central_mirror_registry_network_gateway: "{{ central_mirror_registry_network_gateway }}"
+ocp_infra_central_mirror_registry_server_hostname: "{{ central_mirror_registry_server_hostname }}"
+ocp_infra_central_mirror_registry_server_ip: "{{ central_mirror_registry_server_ip }}"

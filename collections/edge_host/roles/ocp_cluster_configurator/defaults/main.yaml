@@ -1,0 +1,36 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_cluster_configurator_collector_user: "{{ ocp_configurator_collector_user | default('configurator') }}"
+ocp_cluster_configurator_collector_group: "{{ ocp_configurator_collector_group | default('configurator') }}"
+
+ocp_cluster_configurator_collector_app_dir: >-
+  {{ ocp_configurator_collector_app_dir | default('/opt/configurator/hw-collector') }}
+ocp_cluster_configurator_collector_data_dir: >-
+  {{ ocp_configurator_collector_data_dir | default('/opt/configurator/hardware') }}
+ocp_cluster_configurator_collector_port: "{{ ocp_configurator_collector_port | default(5000) }}"
+ocp_cluster_configurator_collector_service_name: >-
+  {{ ocp_configurator_collector_service_name | default('configurator-collector') }}
+
+ocp_cluster_configurator_collector_python_venv: >-
+  {{ ocp_configurator_collector_python_venv | default(ocp_cluster_configurator_collector_app_dir ~ '/venv') }}
+
+# Required inputs with no default. The old names still work.
+ocp_cluster_configurator_service_user_name: "{{ ocp_configurator_service_user_name }}"
+ocp_cluster_configurator_service_user_group: "{{ ocp_configurator_service_user_group }}"
+ocp_cluster_configurator_service_user_password: "{{ ocp_configurator_service_user_password }}"
+
+# Optional component. Off by default: the ocp-configurator RPM only installs
+# on an edge registry host, which the metal test does not have, so with the
+# default the role does nothing. Set it to true to install the configurator.
+ocp_cluster_configurator_enabled: false
+
+# Where the configurator RPM is on the installed host's media (the service VM
+# kickstarts install the custom RPMs from here). When the role is enabled and
+# no RPM matching the pattern is there, the configurator is skipped with a
+# message. The pattern matches the configurator app RPM only: the version
+# digit right after the prefix keeps a sibling data package, whose file name
+# continues with a word instead of a version, from counting as the
+# configurator RPM. Tests point it at a generic fake name.
+ocp_cluster_configurator_rpm_dir: /var/apps/ocp-rpms
+ocp_cluster_configurator_rpm_pattern: "ocp-configurator-[0-9]*.rpm"

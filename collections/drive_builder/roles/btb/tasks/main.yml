@@ -1,0 +1,48 @@
+---
+- name: Load repo pins and require a checksum for the OpenShift release
+  ansible.builtin.include_tasks: pins.yml
+
+- name: Require hw_collector_enabled and ocp_metal_ui_enabled to be booleans
+  ansible.builtin.assert:
+    that:
+      - item.value | string | lower in ['true', 'false', 'yes', 'no']
+    fail_msg: >-
+      {{ item.name }} must be true or false.
+      A typo, null, or empty string is rejected so the component
+      is not silently disabled. Got {{ item.value }}.
+  loop:
+    - name: hw_collector_enabled
+      value: "{{ hw_collector_enabled }}"
+    - name: ocp_metal_ui_enabled
+      value: "{{ ocp_metal_ui_enabled }}"
+
+- name: Require a known action
+  ansible.builtin.assert:
+    that:
+      - btb_action | default('') in [
+          'fetch',
+          'build_rpms',
+          'build_images',
+          'discovery',
+          'assemble',
+          'refresh_automation',
+          'test_links',
+        ]
+    fail_msg: >-
+      Set btb_action to fetch, build_rpms, build_images, discovery,
+      assemble, refresh_automation, or test_links.
+
+- name: Run {{ btb_action }}
+  block:
+    - name: Run the selected action
+      ansible.builtin.include_tasks: "{{ btb_action }}.yml"
+  always:
+    - name: Remove a temporary auth file
+      ansible.builtin.file:
+        path: "{{ _pull_secret_runtime_path }}"
+        state: absent
+      when:
+        - _pull_secret_ephemeral | default(false) | bool
+        - _pull_secret_runtime_path | default('') | length > 0
+        - _pull_secret_runtime_path != (_pull_secret_manual_path | default(''))
+      no_log: true

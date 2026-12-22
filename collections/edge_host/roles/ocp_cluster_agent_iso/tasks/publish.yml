@@ -1,0 +1,89 @@
+---
+# httpd serves the ISO to the BMC over plain HTTP with no login. The ISO is
+# expected to carry the mirror credentials (README "Published ISO
+# exposure"), so the file is readable by the httpd group only, and an
+# optional drop-in limits which networks may fetch it. The copy compares
+# checksums, so an unchanged ISO is not copied again (that reads the whole
+# multi-GB file on every run).
+
+- name: Check the publish networks
+  ansible.builtin.assert:
+    that:
+      - ocp_cluster_agent_iso_publish_allowed_networks
+        | reject('match', '^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$') | list | length == 0
+    fail_msg: >-
+      ocp_cluster_agent_iso_publish_allowed_networks takes addresses or CIDRs
+      only (for example 192.0.2.0/24), got
+      {{ ocp_cluster_agent_iso_publish_allowed_networks | join(', ') }}.
+    quiet: true
+
+- name: Check the ISO to publish
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_agent_iso_install_dir }}/{{ ocp_cluster_agent_iso_iso_filename }}"
+    get_checksum: false
+  register: _ocp_cluster_agent_iso_to_publish
+
+- name: Create the publish directory
+  ansible.builtin.file:
+    path: "{{ ocp_cluster_agent_iso_publish_dir }}"
+    state: directory
+    group: "{{ ocp_cluster_agent_iso_publish_group }}"
+    mode: "0750"
+
+# In --check a first build has not written the ISO yet, so there is nothing
+# to copy. A real run always has it (build.yml asserts that).
+- name: Copy the ISO to the publish directory
+  ansible.builtin.copy:
+    src: "{{ ocp_cluster_agent_iso_install_dir }}/{{ ocp_cluster_agent_iso_iso_filename }}"
+    dest: "{{ ocp_cluster_agent_iso_publish_dir }}/{{ ocp_cluster_agent_iso_iso_filename }}"
+    remote_src: true
+    group: "{{ ocp_cluster_agent_iso_publish_group }}"
+    mode: "{{ ocp_cluster_agent_iso_publish_mode }}"
+    # Ignored where SELinux is off. httpd needs this type to read the file.
+    setype: httpd_sys_content_t
+  when: _ocp_cluster_agent_iso_to_publish.stat.exists or not ansible_check_mode
+
+- name: Limit which networks may fetch the ISO
+  ansible.builtin.copy:
+    content: |
+      # Managed by the ocp_cluster_agent_iso role. Only these networks may
+      # fetch the agent ISO (it carries the mirror credentials).
+      <Directory "{{ ocp_cluster_agent_iso_publish_dir }}">
+          Require ip {{ ocp_cluster_agent_iso_publish_allowed_networks | join(' ') }}
+      </Directory>
+    dest: "{{ ocp_cluster_agent_iso_publish_httpd_conf }}"
+    mode: "0644"
+  register: _ocp_cluster_agent_iso_httpd_conf
+  when: ocp_cluster_agent_iso_publish_allowed_networks | length > 0
+
+- name: Remove the network limit when no networks are set
+  ansible.builtin.file:
+    path: "{{ ocp_cluster_agent_iso_publish_httpd_conf }}"
+    state: absent
+  register: _ocp_cluster_agent_iso_httpd_conf_gone
+  when: ocp_cluster_agent_iso_publish_allowed_networks | length == 0
+
+# Reloaded now, not from a handler: the BMCs fetch the ISO later in the
+# same play.
+- name: Reload httpd for the network limit
+  ansible.builtin.systemd_service:
+    name: httpd
+    state: reloaded
+  when:
+    - ocp_cluster_agent_iso_publish_httpd_reload | bool
+    - (_ocp_cluster_agent_iso_httpd_conf is changed) or (_ocp_cluster_agent_iso_httpd_conf_gone is changed)
+
+- name: Warn that any host can fetch the ISO
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ ocp_cluster_agent_iso_publish_dir }}/{{ ocp_cluster_agent_iso_iso_filename }}
+      is served over plain HTTP to any host that reaches httpd, and it is
+      expected to carry the mirror credentials. Set
+      ocp_cluster_agent_iso_publish_allowed_networks to the BMC network,
+      and remove the ISO after the install (tasks_from: unpublish).
+  when: ocp_cluster_agent_iso_publish_allowed_networks | length == 0
+
+- name: Record the published path
+  ansible.builtin.set_fact:
+    ocp_cluster_agent_iso_published_path: >-
+      {{ ocp_cluster_agent_iso_publish_dir }}/{{ ocp_cluster_agent_iso_iso_filename }}

@@ -1,0 +1,85 @@
+---
+- name: Configure the automation hub
+  hosts: automation_hub
+  become: true
+  vars_files:
+    - "{{ global_vars_file }}"
+    - "{{ automation_hub_vars_file }}"
+  vars:
+    automation_hub_network_address: "{{ network.address }}"
+    automation_hub_netmask: "{{ network.subnet_mask }}"
+    automation_hub_network_gateway: "{{ network.address }}.{{ network.gateway_ipv4_ip }}"
+    automation_hub_network_dns1: "{{ network.address }}.{{ network.dns1_ipv4_ip }}"
+    automation_hub_network_dns2: "{{ network.address }}.{{ network.dns2_ipv4_ip }}"
+    automation_hub_domain_name: "{{ network.domain_name }}"
+    automation_hub_ocp_config_staging_root_dir: "{{ config_root_path }}"
+    automation_hub_ethernet_connection: "{{ host.connections[0].name }}"
+    automation_hub_ethernet_interface: "{{ host.connections[0].interface }}"
+    automation_hub_server_hostname: "{{ host.hostname }}"
+    automation_hub_server_fqdn: "{{ host.hostname }}.{{ network.domain_name }}"
+    automation_hub_server_ip: "{{ network.address }}.{{ host.connections[1].ipv4_ip }}"
+  pre_tasks:
+    # Optional extra hardening roles: when custom_site_role_enabled is true but
+    # roles/extra_roles is not installed, stop early with a message that says
+    # what to do. Look where Ansible looks for roles: roles/ next to the
+    # playbook (Semaphore bundle layout), the configured roles_path, and the
+    # playbook directory. Runs on the controller, where roles are loaded from.
+    - name: Look for the optional extra hardening roles
+      ansible.builtin.stat:
+        path: "{{ item }}/extra_roles"
+      loop: >-
+        {{ ([playbook_dir ~ '/roles']
+            + (lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH') | list)
+            + [playbook_dir]) | unique | list }}
+      register: _custom_site_role_check
+      delegate_to: localhost
+      become: false
+      run_once: true
+      check_mode: false
+      when: custom_site_role_enabled | default(false) | bool
+
+    - name: Require the optional extra hardening roles when custom_site_role_enabled is true
+      ansible.builtin.assert:
+        that:
+          - >-
+            _custom_site_role_check.results | default([])
+            | selectattr('stat.isdir', 'defined')
+            | selectattr('stat.isdir') | list | length > 0
+        fail_msg: >-
+          custom_site_role_enabled is true, but the optional extra hardening roles are
+          not installed under roles/extra_roles. Install them (for example from
+          the site overlay's roles/ directory, $BTB_SITE_DIR/roles/extra_roles),
+          or set custom_site_role_enabled: false.
+        success_msg: The optional extra hardening roles are installed.
+      delegate_to: localhost
+      become: false
+      run_once: true
+      when: custom_site_role_enabled | default(false) | bool
+
+    # Optional extra OS hardening: runs only when custom_site_role_enabled is true
+    # (default false). include_role resolves at run time, after group_vars,
+    # host_vars, and the site overlay load, so the flag works without -e. A
+    # skipped include_role never loads its role, so the play also runs when
+    # the optional roles are not installed. tags: always keeps --tags and
+    # --skip-tags working as for the old static roles: entries; public: true
+    # exposes the role defaults to later tasks, as roles: did.
+    - name: Apply optional extra hardening role extra_roles/rhel9/{{ item }}
+      ansible.builtin.include_role:
+        name: extra_roles/rhel9/{{ item }}
+        public: true
+      loop:
+        - AC
+        - AU
+        - CM
+        - IA
+        - MA
+        - SC
+        - SI
+      loop_control:
+        label: "{{ item }}"
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - always
+
+  roles:
+    - ocp_infra_automation_hub

@@ -1,0 +1,15 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_service_component_deprecated_names:
+  - service_component_root_dir
+
+ocp_infra_service_component_root_dir: "{{ service_component_root_dir | default('/var/svc/add-here') }}"
+
+# Password hashes for the legacy service-VM kickstart templates. This public
+# repository ships placeholders only. Set both from your site vault before
+# the role renders a kickstart; the role stops while a placeholder is in use.
+ocp_infra_service_component_kickstart_root_password_hash: "REPLACE_WITH_SHA512_PASSWORD_HASH"
+ocp_infra_service_component_kickstart_grub_pbkdf2: "REPLACE_WITH_GRUB_PBKDF2_HASH"

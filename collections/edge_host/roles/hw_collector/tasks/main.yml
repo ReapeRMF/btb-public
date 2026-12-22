@@ -1,0 +1,106 @@
+- name: Run the hardware collector when it is enabled
+  when: hw_collector_enabled | bool
+  block:
+    - name: Create collector group
+      ansible.builtin.group:
+        name: "{{ collector_group }}"
+        system: true
+
+    - name: Create collector user
+      ansible.builtin.user:
+        name: "{{ collector_user }}"
+        group: "{{ collector_group }}"
+        system: true
+        shell: /sbin/nologin
+
+    - name: Create persistent collector directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ collector_user }}"
+        group: "{{ collector_group }}"
+        mode: '0755'
+      loop:
+        - "{{ collector_data_dir }}"
+        - "{{ collector_nextboot_dir }}"
+        - /var/lib/hw-interrogator
+
+    - name: Install the hw-interrogator scripts
+      ansible.builtin.copy:
+        src: "{{ item.name }}"
+        dest: "/var/lib/hw-interrogator/{{ item.name }}"
+        owner: "{{ collector_user }}"
+        group: "{{ collector_group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { name: publish-hw-interrogator-iso.sh, mode: "0755" }
+        - { name: run-hw-interrogator.sh, mode: "0755" }
+
+    - name: Install Podman for the containerized collector
+      ansible.builtin.package:
+        name: podman
+        state: present
+
+    - name: Check whether firewalld is active
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - firewalld
+      register: collector_firewalld_status
+      changed_when: false
+      failed_when: false
+
+    - name: Allow IPA reports through firewalld
+      ansible.posix.firewalld:
+        port: "{{ collector_port }}/tcp"
+        permanent: true
+        immediate: true
+        state: enabled
+      when: collector_firewalld_status.rc == 0
+
+    - name: Reload firewalld
+      ansible.builtin.systemd_service:
+        name: firewalld
+        state: reloaded
+      when: collector_firewalld_status.rc == 0
+
+    - name: Verify the hw-interrogator image is loaded
+      ansible.builtin.command:
+        argv:
+          - podman
+          - image
+          - exists
+          - "{{ collector_image }}"
+      register: collector_image_check
+      changed_when: false
+      failed_when: false
+
+    - name: Check for the hw-interrogator image archive
+      ansible.builtin.stat:
+        path: "{{ collector_image_tar }}"
+      register: collector_image_tar_stat
+
+    - name: Require the hw-interrogator image before enabling its service
+      ansible.builtin.assert:
+        that:
+          - collector_image_check.rc == 0 or collector_image_tar_stat.stat.exists
+        fail_msg: >-
+          {{ collector_image }} is not loaded and {{ collector_image_tar }} is missing.
+          Build the Builder writes that archive onto the install drive.
+
+    - name: Deploy the hw-interrogator systemd service
+      ansible.builtin.template:
+        src: hw-interrogator.service.j2
+        dest: /etc/systemd/system/hw-interrogator.service
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart hw-interrogator
+
+    - name: Enable and start the hw-interrogator service
+      ansible.builtin.systemd_service:
+        name: hw-interrogator
+        state: started
+        enabled: true
+        daemon_reload: true

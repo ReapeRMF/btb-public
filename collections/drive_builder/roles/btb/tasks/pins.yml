@@ -1,0 +1,177 @@
+---
+# Load pins/ as defaults. A site group_vars/all value wins.
+# Extra vars would block that override, so this file does not use them.
+# openshift_pin_checksums only gates the selected release. The staged
+# download pins and imageset/4.20.36/ still come from the top-level keys.
+# A second release has to change those keys and that imageset path too.
+- name: Require the repository root
+  ansible.builtin.assert:
+    that:
+      - btb_root is defined
+      - btb_root | length > 0
+    fail_msg: >-
+      btb_root is unset. Pass -e btb_root= or run ./btb.
+
+- name: Warn when the fake example site is in use
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: site_name is example. This is the fake example
+      (TEST-NET-1 192.0.2.0/24, VLAN 1). It is not a real site.
+  when: site_name | default('') == 'example'
+
+- name: Check the repo version pins
+  ansible.builtin.stat:
+    path: "{{ btb_root }}/pins/versions.yml"
+  register: _btb_versions_stat
+
+- name: Check the repo catalog pins
+  ansible.builtin.stat:
+    path: "{{ btb_root }}/pins/catalog.yml"
+  register: _btb_catalog_stat
+
+- name: Require the repo pin files
+  ansible.builtin.assert:
+    that:
+      - _btb_versions_stat.stat.exists | default(false)
+      - _btb_versions_stat.stat.isreg | default(false)
+      - _btb_catalog_stat.stat.exists | default(false)
+      - _btb_catalog_stat.stat.isreg | default(false)
+    fail_msg: >-
+      {{ btb_root }}/pins/versions.yml and pins/catalog.yml must both
+      be files. btb_root must be the repository root.
+      Pass -e btb_root= or run ./btb.
+
+- name: Load the repo version pins
+  ansible.builtin.include_vars:
+    file: "{{ btb_root }}/pins/versions.yml"
+    name: _btb_pins
+
+- name: Load the repo catalog pins
+  ansible.builtin.include_vars:
+    file: "{{ btb_root }}/pins/catalog.yml"
+    name: _btb_catalog
+
+- name: Apply version pin defaults the inventory did not set
+  ansible.builtin.set_fact:
+    "{{ item.key }}": "{{ item.value }}"
+  loop: "{{ _btb_pins | dict2items }}"
+  when: item.key not in vars
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Record the OpenShift release the inventory selected
+  ansible.builtin.set_fact:
+    _btb_ocp_version: "{{ (openshift_releases | default([{}]))[0].version | default('') }}"
+    _btb_ocp_version_label: >-
+      {{ (openshift_releases | default([{}]))[0].version | default('')
+         or '(unset)' }}
+
+- name: Require a pinned checksum for that OpenShift release
+  ansible.builtin.assert:
+    that:
+      - _btb_ocp_version | length > 0
+      - _btb_pins.openshift_pin_checksums is mapping
+      - _btb_ocp_version in _btb_pins.openshift_pin_checksums
+    fail_msg: >-
+      OpenShift {{ _btb_ocp_version_label }} has no checksum
+      entry in pins/versions.yml (openshift_pin_checksums). Pin that
+      version's checksums before building a drive. The disk was not changed.
+
+- name: Require the pinned checksums to be sha256 digests
+  ansible.builtin.assert:
+    that:
+      - >-
+        _btb_pins.openshift_pin_checksums[_btb_ocp_version][item]
+        | default('') is match('^[0-9a-fA-F]{64}$')
+    fail_msg: >-
+      OpenShift {{ _btb_ocp_version }} is missing a sha256 {{ item }} in
+      pins/versions.yml openshift_pin_checksums. Pin that checksum
+      before building a drive. The disk was not changed.
+  loop:
+    - openshift_client_sha256
+    - oc_mirror_sha256
+    - openshift_install_sha256
+    - rhcos_live_iso_sha256
+    - semaphore_rpm_sha256
+    - ipxe_archive_sha256
+    - ipxe_pxe_sha256
+    - ipxe_efi_full_sha256
+    - ipxe_efi_snponly_sha256
+
+- name: Require ipxe_version before building its archive URL
+  ansible.builtin.assert:
+    that:
+      - ipxe_version | default('') is match('^[A-Za-z0-9._-]+$')
+    fail_msg: >-
+      pins/versions.yml needs ipxe_version. The iPXE archive URL
+      is built from that tag. The archive was not downloaded.
+
+- name: Build the iPXE archive URL from ipxe_version
+  ansible.builtin.set_fact:
+    _btb_ipxe_archive_url: "https://github.com/ipxe/ipxe/releases/download/{{ ipxe_version }}/ipxeboot.tar.gz"
+
+- name: Require the pinned iPXE URL to be that versioned archive
+  ansible.builtin.assert:
+    that:
+      - ipxe_archive_url == _btb_ipxe_archive_url
+    fail_msg: >-
+      iPXE must be fetched from the archive URL built from
+      ipxe_version. Any other URL is refused.
+      The archive was not downloaded.
+
+- name: Require ipxe_efi_build to be full or snponly
+  ansible.builtin.assert:
+    that:
+      - ipxe_efi_build | default('snponly') in ['full', 'snponly']
+    fail_msg: >-
+      ipxe_efi_build must be full or snponly. The default is snponly.
+      full is opt-in and stages ipxeboot/x86_64/ipxe.efi.
+      snponly stages ipxeboot/x86_64/snponly.efi (the firmware SNP
+      driver). {{ ipxe_efi_build | default('unset', true) }} was refused.
+      The archive was not downloaded.
+
+- name: Refuse the retired iPXE EFI pin names
+  ansible.builtin.assert:
+    that:
+      - ipxe_efi_sha256 is not defined
+      - ipxe_efi_archive_member is not defined
+      - ipxe_efi_fallback_sha256 is not defined
+      - ipxe_efi_fallback_member is not defined
+    fail_msg: >-
+      Retired iPXE pin names are set. Use ipxe_efi_full_sha256,
+      ipxe_efi_snponly_sha256, ipxe_efi_full_member, and
+      ipxe_efi_snponly_member. The archive was not downloaded.
+
+- name: Require iPXE archive members to stay under ipxeboot
+  ansible.builtin.assert:
+    that:
+      - ipxe_pxe_archive_member is match('^ipxeboot/[A-Za-z0-9._/-]+$')
+      - ipxe_efi_full_member is match('^ipxeboot/[A-Za-z0-9._/-]+$')
+      - ipxe_efi_snponly_member is match('^ipxeboot/[A-Za-z0-9._/-]+$')
+      - "'..' not in ipxe_pxe_archive_member"
+      - "'..' not in ipxe_efi_full_member"
+      - "'..' not in ipxe_efi_snponly_member"
+    fail_msg: >-
+      iPXE archive members must be paths under ipxeboot/ with no
+      parent segment. The archive was not downloaded.
+
+- name: Load the package list for the trimmed reposync
+  ansible.builtin.include_vars:
+    file: "{{ btb_root }}/pins/packages.yml"
+    name: _btb_package_pins
+
+- name: Apply package list defaults the inventory did not set
+  ansible.builtin.set_fact:
+    "{{ item.key }}": "{{ item.value }}"
+  loop: "{{ _btb_package_pins | dict2items }}"
+  when: item.key not in vars
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Apply catalog pin defaults the inventory did not set
+  ansible.builtin.set_fact:
+    "{{ item.key }}": "{{ item.value }}"
+  loop: "{{ _btb_catalog | dict2items }}"
+  when: item.key not in vars
+  loop_control:
+    label: "{{ item.key }}"

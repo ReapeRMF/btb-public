@@ -1,0 +1,6 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Set pull secret for root
+  import_tasks: pull-secret.yaml
+  no_log: true

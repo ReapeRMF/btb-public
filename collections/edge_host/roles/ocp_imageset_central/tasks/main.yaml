@@ -1,0 +1,29 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+# Two steps so the fail_msg is not censored: no_log set_fact computes
+# booleans only, then the assert checks the booleans without no_log.
+- name: Check whether the Quay credentials are unset, empty, or placeholders
+  ansible.builtin.set_fact:
+    _ocp_imageset_central_quay_mirror_push_secret_missing: >-
+      {{ ocp_imageset_central_quay_mirror_push_secret is not defined
+         or ocp_imageset_central_quay_mirror_push_secret is none
+         or (ocp_imageset_central_quay_mirror_push_secret | string | trim | length) == 0 }}
+    _ocp_imageset_central_quay_mirror_push_secret_is_placeholder: >-
+      {{ 'REPLACE_WITH_' in (ocp_imageset_central_quay_mirror_push_secret | default('', true) | string)
+         or 'REPLACE_ME' in (ocp_imageset_central_quay_mirror_push_secret | default('', true) | string) }}
+  no_log: true
+
+- name: Refuse placeholder Quay credentials
+  ansible.builtin.assert:
+    that:
+      - not (_ocp_imageset_central_quay_mirror_push_secret_missing | bool)
+      - not (_ocp_imageset_central_quay_mirror_push_secret_is_placeholder | bool)
+    fail_msg: >-
+      central has an unset or empty value, or a REPLACE_WITH_ or
+      REPLACE_ME placeholder, in ocp_imageset_central_quay_mirror_push_secret. Supply real Quay robot
+      credentials from your vaulted site secrets
+      ($BTB_SITE_DIR/vault/edge-secrets.yml, vault-encrypted).
+
+- name: Configure OC Mirror Auth
+  ansible.builtin.import_tasks: oc-mirror-auth.yaml

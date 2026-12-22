@@ -1,0 +1,37 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_imageset_imageset_config_oc_mirror_working_dir: >-
+  {{ imageset_config_oc_mirror_working_dir | default('/var/ocp') }}
+ocp_imageset_imageset_config_ocp_imageset_config_platform: >-
+  {{ imageset_config_ocp_imageset_config_platform
+     | default(_ocp_imageset_imageset_config_ocp_imageset_config_platform) }}
+_ocp_imageset_imageset_config_ocp_imageset_config_platform:
+  platform:
+    channels:
+    - name: stable-4.20  # yamllint disable-line rule:indentation
+      minVersion: 4.20.36
+      maxVersion: 4.20.36
+    graph: true
+ocp_imageset_imageset_config_ocp_imageset_config_operators: >-
+  {{ imageset_config_ocp_imageset_config_operators
+     | default(_ocp_imageset_imageset_config_ocp_imageset_config_operators) }}
+_ocp_imageset_imageset_config_ocp_imageset_config_operators:
+  operators:
+    - catalog: registry.redhat.io/redhat/redhat-operator-index:v4.20
+      packages:
+        - name: cincinnati-operator
+          channels:
+            - name: v1
+
+# Required input with no default. The play sets it.
+ocp_imageset_imageset_config_oc_mirror_workspace_dir: "{{ imageset_config_oc_mirror_workspace_dir }}"
+
+# The pre-prefix names the aliases above read. tasks/deprecated-names.yaml
+# reports which of them are set. Exact names, because some prefixes are
+# shared with variables of other roles.
+_ocp_imageset_imageset_config_deprecated_names:
+  - imageset_config_oc_mirror_working_dir
+  - imageset_config_oc_mirror_workspace_dir
+  - imageset_config_ocp_imageset_config_operators
+  - imageset_config_ocp_imageset_config_platform

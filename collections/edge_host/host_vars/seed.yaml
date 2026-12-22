@@ -1,0 +1,1 @@
+seed_vars_file: "{{ config_root_path }}/infra/seed_vars.yaml"

@@ -1,0 +1,18 @@
+- name: Check the iPXE boot URL
+  ansible.builtin.import_tasks: assert-pxe-loader.yaml
+
+- name: Copy the DHCP configuration file
+  ansible.builtin.template:
+    src: isc-dhcpd.conf.j2
+    dest: /etc/dhcp/dhcpd.conf
+    owner: root
+    group: root
+    mode: "0640"
+  notify: restart dhcpd
+
+- name: Enable and start the DHCP container
+  ansible.builtin.systemd_service:
+    name: dhcpd
+    enabled: true
+    state: "{{ 'restarted' if (dhcp_unit_changed | default(false) | bool) else 'started' }}"
+    daemon_reload: true

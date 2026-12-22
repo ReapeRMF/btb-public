@@ -1,0 +1,13 @@
+argument_specs:
+  main:
+    options:
+      hw_discovery_kernel_console:
+        type: str
+        required: false
+        default: "console=tty0 console=ttyS0,115200"
+        description:
+          - >-
+            Kernel arguments appended to every discovery kernel line
+            in boot.ipxe, before BOOTIF. The default reaches the local
+            console and the iLO virtual serial. The menu template appends
+            BOOTIF after this value.

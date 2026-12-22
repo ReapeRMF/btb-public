@@ -1,0 +1,18 @@
+[Unit]
+Description=Containerized ISC DHCP
+# dhcpd stays root. It opens a packet socket on the host network, and a
+# linger account cannot hold CAP_NET_RAW there. BIND and Quay linger.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/podman rm --force --ignore dhcpd
+ExecStart=/usr/bin/podman run --rm --name dhcpd --pull=never --network host --security-opt label=disable --volume /etc/dhcp:/etc/dhcp:ro --volume /var/lib/dhcpd:/var/lib/dhcpd {{ dhcp_image }} /usr/sbin/dhcpd -f --no-pid -cf /etc/dhcp/dhcpd.conf -lf /var/lib/dhcpd/dhcpd.leases {{ isc_dhcpd_interface }}
+ExecStop=/usr/bin/podman stop --ignore --time 10 dhcpd
+ExecStopPost=-/usr/bin/podman rm --force --ignore dhcpd
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

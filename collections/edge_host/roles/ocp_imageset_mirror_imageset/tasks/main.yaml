@@ -1,0 +1,10 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Mirror Image Set (Mirror to Disk)
+  import_tasks: mirror-to-disk.yaml
+  when: ocp_imageset_mirror_imageset_mode == "m2d"
+
+- name: Mirror Image Set (Disk to Mirror)
+  import_tasks: disk-to-mirror.yaml
+  when: ocp_imageset_mirror_imageset_mode == "d2m"

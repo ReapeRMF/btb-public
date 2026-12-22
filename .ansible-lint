@@ -1,0 +1,32 @@
+---
+# Production profile. Existing findings are listed in .ansible-lint-ignore
+# so new violations fail. The baked edge vars file is site data, not a role.
+# Lint sets ANSIBLE_ROLES_PATH to collections/drive_builder/roles and
+# collections/edge_host/roles. Bare names such as ocp_infra_dns resolve
+# there. FQCN btb.edge_host.<role> is a later change. See README.
+# ansible-lint 24.10 treats 2.15 as the oldest supported core. The edge
+# host runs the RHEL 9.8 package ansible-core 2.14.18, so 2.14 stays allowed.
+profile: production
+
+supported_ansible_also:
+  - "2.14"
+
+# site.yml is inventory data. Its top-level key `environment` is the site
+# field from the inventory contract. Ansible's vars schema reserves that
+# word, so this file is classified as inventory instead of group_vars.
+kinds:
+  - inventory: "**/site-example/inventory/group_vars/all/site.yml"
+  - inventory: "collections/edge_host/hosts.yml"
+
+exclude_paths:
+  - .ansible/
+  - collections/syntax_stubs/
+  - cache/
+  - artifacts/
+  - reference/
+  - secrets/
+  - manifest/
+  - collections/edge_host/group_vars/all/edge_vars.yaml
+  - .github/
+  # These plays name roles that are not in the tree. Phase 4 removes them.
+  - collections/edge_host/playbooks/automation-hub.yaml  # ocp_infra_automation_hub

@@ -1,0 +1,40 @@
+argument_specs:
+  main:
+    author:
+      - Dave Cushman
+    options:
+      ocp_infra_edge_mirror_registry_domain_name:
+        type: "str"
+        default: example.internal
+        description:
+          - "Define the network domain of the Mirror Registry (Edge) host."
+      ocp_infra_edge_mirror_registry_server_fqdn:
+        type: "str"
+        default: edge.example.internal
+        description:
+          - "Define the fully-qualified domain name of the Mirror Registry (Edge) host."
+      ocp_infra_edge_mirror_registry_podman_authfile:
+        type: "str"
+        default: /root/.docker/config.json
+        description:
+          - "Full path and filename of the authentication file used to pull container images from registries requiring authentication.  Relies on the pull secret placed in the configuration directory."  # yamllint disable-line rule:line-length
+      ocp_infra_edge_mirror_registry_ocp_config_staging_root_dir:
+        type: "str"
+        default: /var/ocp-config/ocp/dev/baremetal
+        description:
+          - "The root configuration content directory for the site/environment/cluster."
+      ocp_infra_edge_mirror_registry_ocp_online_pull_secret_filename:
+        type: "str"
+        default: /var/ocp-config/ocp/dev/baremetal/imageset/pull-secret
+        description:
+          - "Full path and filename of the pull secret used to access Red Hat container registries."
+      ocp_infra_edge_mirror_registry_admin_username:
+        type: "str"
+        default: ocpadmin
+        description:
+          - "Username for a default privileged Linux user.  This user provides initial access after deploying the Mirror Registry (Edge) host."  # yamllint disable-line rule:line-length
+      ocp_infra_edge_mirror_registry_admin_password:
+        type: "str"
+        default: encrypted string
+        description:
+          - "Encrypted password for the default privileged Linux user."

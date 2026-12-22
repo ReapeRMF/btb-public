@@ -1,0 +1,13 @@
+---
+# Copy the builder automation onto an existing OEMDRV volume.
+# Does not partition, rewrite the bootloader, replace the kickstart,
+# or copy archives. Not run by site.yml.
+# scripts/as-root.sh runs the copy once.
+# sudo is used when it works. Otherwise one pkexec prompt is used.
+- name: Refresh automation on an existing drive
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: btb
+      vars:
+        btb_action: refresh_automation

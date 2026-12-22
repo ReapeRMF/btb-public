@@ -1,0 +1,96 @@
+argument_specs:
+  main:
+    author:
+      - Dave Cushman
+    options:
+      isc_dhcpd_subnet:
+        type: "str"
+        required: true
+        description:
+          - "Subnet to set in the DHCP configuration."
+      isc_dhcpd_netmask:
+        type: "str"
+        required: true
+        description:
+          - "Subnet mask for the subnet being configured."
+      isc_dhcpd_start_ip:
+        type: "str"
+        required: true
+        description:
+          - "Starting IP address of block to offer clients making DHCP requests."
+      isc_dhcpd_end_ip:
+        type: "str"
+        required: true
+        description:
+          - "Ending IP address of block to offer clients making DHCP requests."
+      isc_dhcpd_network_gateway:
+        type: "str"
+        required: true
+        description:
+          - "Network gateway IP address for subnet."
+      isc_dhcpd_domain_name:
+        type: "str"
+        required: true
+        description:
+          - "Domain name for subnet."
+      isc_dhcpd_dns1:
+        type: "str"
+        required: true
+        description:
+          - "First DNS server IP address for subnet."
+      isc_dhcpd_ntp:
+        type: "str"
+        required: true
+        description:
+          - "NTP server IP address for subnet."
+      isc_dhcpd_pxe_next_server:
+        type: "str"
+        required: true
+        description:
+          - "When responding to PXE clients, value to return as the next server."
+      isc_dhcpd_ipxe_http_port:
+        type: "int"
+        required: false
+        default: 8080
+        description:
+          - >-
+            Port in the default iPXE script URL. Host httpd listens
+            on 8080. deploy_airgap_bastion.yml enforces this: when
+            hardware discovery is on it asserts the port equals
+            pxe_http_port and sets both to that one value.
+      isc_dhcpd_ipxe_boot_url:
+        type: "str"
+        required: false
+        description:
+          - >-
+            Filename offered to a client whose user-class is iPXE.
+            The default is http://<isc_dhcpd_pxe_next_server>:<isc_dhcpd_ipxe_http_port>/ipxe/boot.ipxe.
+            Set the whole URL to use another host. No site address is built in.
+      isc_dhcpd_interface:
+        type: "str"
+        required: false
+        default: eno5
+        description:
+          - "NIC dhcpd listens on. The role default follows genesisNic from group_vars/ocp.yml and falls back to eno5."
+      isc_dhcpd_hosts:
+        type: "list"
+        required: true
+        elements: "dict"
+        description:
+          - "List of hosts to assign static properties."
+        options:
+          fqdn:
+            type: "str"
+            required: true
+            description:
+              - "Fully-qualified domain name to assign the host."
+          mac:
+            type: "str"
+            required: true
+            description:
+              - "Media Access Control (MAC) hardware address for the host."
+          ipv4_ip:
+            type: "str"
+            required: true
+            description:
+              - "Internet Protocol Version 4 address to assign the host."

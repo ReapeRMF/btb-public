@@ -1,0 +1,14 @@
+---
+# Standalone example:
+#   ansible-playbook -i examples/hosts.yml examples/playbook.yml
+- name: Build the OpenShift agent ISO
+  hosts: ocp_agent_iso
+  become: true
+  gather_facts: false
+  roles:
+    - role: ocp_cluster_agent_iso
+      vars:
+        ocp_cluster_agent_iso_install_dir: /opt/ocp/baremetal/4.20.36/install
+        ocp_cluster_agent_iso_publish_enabled: true
+        # Example only (TEST-NET-1): set your BMC network.
+        ocp_cluster_agent_iso_publish_allowed_networks: ["192.0.2.0/24"]

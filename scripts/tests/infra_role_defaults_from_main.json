@@ -1,0 +1,259 @@
+{
+  "_comment": "Resolved ocp_infra_* role defaults from main ea581bd. Keys are the 110 pre-prefix names that existed in the role defaults on main (of 170 aliases). The other 60 are pass-throughs with no default. Context stubs must be passed as extra vars when resolving (_dns_zone_serial is pinned so SOA serials stay stable). Used by test_infra_roles_keep_their_defaults_without_old_names.",
+  "base_ref": "ea581bd",
+  "context": {
+    "vault_semaphore_os_user_password_hash": "example-hash",
+    "_semaphore_access_key_encryption": "example-sem-aek",
+    "_dns_zone_serial": "2026010100"
+  },
+  "values": {
+    "_bind_image": "localhost/bind:latest",
+    "_container_firewall_driver": "firewalld",
+    "_container_network_conf_dir": "/etc/containers/containers.conf.d",
+    "_container_network_conf_file": "/etc/containers/containers.conf.d/10-firewall.conf",
+    "_container_network_firewalld_services": [
+      "dns",
+      "dhcp",
+      "tftp",
+      "ntp"
+    ],
+    "_container_network_forbidden_ports": [
+      {
+        "port": "3306",
+        "proto": "tcp",
+        "reason": "MariaDB listens on the host loopback and has no public port"
+      }
+    ],
+    "_container_network_host_ports": [
+      {
+        "port": "8008",
+        "proto": "tcp",
+        "owner": "httpd",
+        "selinux_type": "http_port_t"
+      }
+    ],
+    "_container_network_host_services": true,
+    "_container_network_published_ports": [
+      {
+        "port": "80",
+        "proto": "tcp",
+        "owner": "quay"
+      },
+      {
+        "port": "443",
+        "proto": "tcp",
+        "owner": "quay"
+      },
+      {
+        "port": "5432",
+        "proto": "tcp",
+        "owner": "postgresql-quay"
+      },
+      {
+        "port": "6379",
+        "proto": "tcp",
+        "owner": "redis-quay"
+      }
+    ],
+    "_container_network_reserved_host_ports": [
+      "8008",
+      "8080",
+      "8081"
+    ],
+    "_container_network_zone": "public",
+    "_dns_allow_query": [
+      "localhost",
+      "192.0.2.0/24"
+    ],
+    "_dns_cname_records": [],
+    "_dns_domain": "",
+    "_dns_forward_records": [],
+    "_dns_forwarders": [
+      "8.8.8.8"
+    ],
+    "_dns_local_audit_file_name": "/var/log/named/audit.log",
+    "_dns_local_audit_file_size": "50m",
+    "_dns_local_audit_file_versions": "5",
+    "_dns_local_security_file_name": "/var/log/named/security.log",
+    "_dns_local_security_file_size": "30m",
+    "_dns_local_security_file_versions": "5",
+    "_dns_loopback_zone": false,
+    "_dns_mgmt_a_records": [],
+    "_dns_mgmt_default_octets": {
+      "dc01": "6",
+      "dc02": "7"
+    },
+    "_dns_mgmt_forward_zone": "mgmt.example.internal",
+    "_dns_mgmt_network": "198.51.100.0/24",
+    "_dns_mgmt_prefix_octets": "3",
+    "_dns_mgmt_ptr_records": [],
+    "_dns_mgmt_query": [
+      "198.51.100.0/24"
+    ],
+    "_dns_mgmt_reverse_zone": "100.51.198.in-addr.arpa",
+    "_dns_mgmt_vlan": "280",
+    "_dns_mgmt_zones": [
+      {
+        "name": "mgmt.example.internal",
+        "type": "master",
+        "file": "db.mgmt.example.internal",
+        "ttl": "3d",
+        "comment": "Mgmt 198.51.100.0/24 VLAN 280",
+        "soa": {
+          "primary_nameserver": "ns1.example.internal.",
+          "email": "root.mgmt.example.internal.",
+          "serial": "2026010100",
+          "refresh": "3h",
+          "retry": "1h",
+          "expire": "1w",
+          "minimum": "1h"
+        },
+        "nameservers": [
+          "ns1.example.internal."
+        ],
+        "records": {
+          "a": []
+        }
+      },
+      {
+        "name": "100.51.198.in-addr.arpa",
+        "type": "master",
+        "file": "db.100.51.198.in-addr.arpa",
+        "ttl": "3d",
+        "comment": "Mgmt 198.51.100.0/24 VLAN 280",
+        "soa": {
+          "primary_nameserver": "ns1.example.internal.",
+          "email": "root.100.51.198.in-addr.arpa.",
+          "serial": "2026010100",
+          "refresh": "3h",
+          "retry": "1h",
+          "expire": "1w",
+          "minimum": "1h"
+        },
+        "nameservers": [
+          "ns1.example.internal."
+        ],
+        "records": {
+          "ptr": []
+        }
+      }
+    ],
+    "_dns_nameserver": "ns1.example.internal.",
+    "_dns_nm_dropin": "/etc/NetworkManager/conf.d/10-stig.conf",
+    "_dns_nm_mode_conf": "[main]\ndns=none\n",
+    "_dns_podman_cmd": [
+      "podman"
+    ],
+    "_dns_ptr_records": [],
+    "_dns_reverse_zone": "",
+    "_dns_runtime_home": "/var/lib/edge-named",
+    "_dns_runtime_uid": "25",
+    "_dns_runtime_user": "",
+    "_dns_server_ip": "192.0.2.10",
+    "_dns_stig_nm_file": "/usr/share/extra_roles/dns/10-stig.conf",
+    "_dns_tsig_algorithm": "hmac-sha512",
+    "_dns_tsig_key_filename": "dns-tsig.key",
+    "_dns_tsig_key_name": "dns-tsig",
+    "_dns_zone_serial": "2026010100",
+    "_dns_zone_ttl": "3d",
+    "_dns_zones": [],
+    "_edge_mirror_registry_password": "",
+    "_mariadb_root_password": "",
+    "_semaphore_admin_password": "",
+    "_semaphore_mariadb_password": "",
+    "_semaphore_rpm_dir": "/var/tmp/semaphore-rpm",
+    "_semaphore_rpm_sha256": "",
+    "_ui_bind_address": "192.0.2.10",
+    "_ui_container_name": "ocp-metal-ui",
+    "_ui_hostname": "genisis.example.internal",
+    "_ui_image": "localhost/ocp-metal-ui-engine:latest",
+    "_ui_port": "8080",
+    "_ui_service_name": "ocp-metal-ui",
+    "_ui_state_dir": "/var/lib/ocp-metal-ui",
+    "_ui_tls_dir": "/var/lib/ocp-metal-ui/tls",
+    "_ui_user": "10001",
+    "central_mirror_registry_domain_name": "example.internal",
+    "central_mirror_registry_ocp_config_staging_root_dir": "/var/ocp-config/ocp/dev/baremetal",
+    "central_mirror_registry_ocp_online_pull_secret_filename": "/var/ocp-config/ocp/dev/baremetal/imageset/pull-secret",
+    "central_mirror_registry_podman_authfile": "/root/.docker/config.json",
+    "central_mirror_registry_server_fqdn": "central.example.internal",
+    "container_image_images": [
+      {
+        "name": "quay",
+        "image": "registry.redhat.io/quay/quay-rhel9:v3.17.0",
+        "pull": true,
+        "save": false,
+        "load": false,
+        "storage_dir": "/var/ocp/html/pub/images/quay"
+      },
+      {
+        "name": "postgresql-quay",
+        "image": "registry.redhat.io/rhel9/postgresql-15",
+        "pull": true,
+        "save": false,
+        "load": false,
+        "storage_dir": "/var/ocp/html/pub/images/rhel9"
+      },
+      {
+        "name": "redis-quay",
+        "image": "registry.redhat.io/rhel9/redis-6:latest",
+        "pull": true,
+        "save": false,
+        "load": false,
+        "storage_dir": "/var/ocp/html/pub/images/rhel9"
+      }
+    ],
+    "container_image_podman_authfile": "/root/.docker/config.json",
+    "edge_mirror_registry_admin_password": "",
+    "edge_mirror_registry_admin_username": "ocpadmin",
+    "edge_mirror_registry_domain_name": "example.internal",
+    "edge_mirror_registry_ocp_config_staging_root_dir": "/var/ocp-config/ocp/dev/baremetal",
+    "edge_mirror_registry_ocp_online_pull_secret_filename": "/var/ocp-config/ocp/dev/baremetal/imageset/pull-secret",
+    "edge_mirror_registry_podman_authfile": "/root/.docker/config.json",
+    "edge_mirror_registry_server_fqdn": "edge.example.internal",
+    "libvirt_vms": [
+      {
+        "name": "demo-vm",
+        "autostart": true,
+        "memory": 4096,
+        "vcpus": 2,
+        "disk_size": 100,
+        "network_bridge": "br0",
+        "osinfo": {
+          "name": "rhel9-unknown"
+        },
+        "pxe": true
+      }
+    ],
+    "mariadb_root_password": "",
+    "semaphore_access_key_encryption": "example-sem-aek",
+    "semaphore_admin_user_email": "admin@localhost.localdomain",
+    "semaphore_admin_user_name": "admin",
+    "semaphore_admin_user_password": "",
+    "semaphore_config_file_dir": "/etc/semaphore",
+    "semaphore_config_file_name": "config.json",
+    "semaphore_download_url": "https://github.com/semaphoreui/semaphore/releases/download/v2.18.12/semaphore_community_2.18.12_linux_amd64.rpm",
+    "semaphore_mariadb_root_password": "",
+    "semaphore_port": 3000,
+    "semaphore_restore_backup": false,
+    "semaphore_save_download": false,
+    "semaphore_service_user_name": "semaphore",
+    "semaphore_service_user_password": "example-hash",
+    "semaphore_systemd_service_name": "semaphore",
+    "semaphore_url": "http://localhost:3000",
+    "service_component_root_dir": "/var/svc/add-here",
+    "yum_config_client": true,
+    "yum_fetch_gpg": false,
+    "yum_repository_baseurl": "http://yourserver.com/path/to/repo",
+    "yum_repository_description": "Example Repository Configuration",
+    "yum_repository_enabled": false,
+    "yum_repository_gpgcheck": true,
+    "yum_repository_gpgkey": "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release",
+    "yum_repository_name": "example-repo",
+    "yum_sync_log_file": "/tmp/yum-reposync-log",
+    "yum_sync_package": false,
+    "yum_sync_repo": false,
+    "yum_sync_repo_id": "rhel-9-for-x86_64-baseos-rpms",
+    "yum_sync_staging_dir": "/var/www/html/repos"
+  }
+}

@@ -1,0 +1,44 @@
+---
+# The kubeconfig holds a client certificate, so it is read with no_log and
+# only the server URL is kept.
+- name: Read the API URL from the kubeconfig
+  ansible.builtin.slurp:
+    src: "{{ ocp_cluster_install_wait_install_dir }}/auth/kubeconfig"
+  register: _ocp_cluster_install_wait_kubeconfig
+  no_log: true
+
+- name: Set the cluster facts
+  ansible.builtin.set_fact:
+    ocp_cluster_install_wait_kubeconfig: "{{ ocp_cluster_install_wait_install_dir }}/auth/kubeconfig"
+    ocp_cluster_install_wait_kubeadmin_password_file: >-
+      {{ ocp_cluster_install_wait_install_dir }}/auth/kubeadmin-password
+    ocp_cluster_install_wait_api_url: "{{ _api }}"
+    ocp_cluster_install_wait_console_url: >-
+      {{ _api | regex_replace('^https://api\.([^:/]+).*$', 'https://console-openshift-console.apps.\1') }}
+  vars:
+    _api: >-
+      {{ ((_ocp_cluster_install_wait_kubeconfig.content | b64decode | from_yaml).clusters | first).cluster.server }}
+
+# The registered result holds the client certificate and key. Clear it so
+# a later hostvars dump or -vvv cannot show it.
+- name: Drop the kubeconfig content
+  ansible.builtin.set_fact:
+    _ocp_cluster_install_wait_kubeconfig: {}
+
+- name: Write the completion stamp
+  ansible.builtin.copy:
+    content: "{{ _stamp | to_nice_json }}\n"
+    dest: "{{ ocp_cluster_install_wait_install_dir }}/.btb-install-complete.json"
+    mode: "0644"
+  vars:
+    _stamp:
+      api_url: "{{ ocp_cluster_install_wait_api_url }}"
+      console_url: "{{ ocp_cluster_install_wait_console_url }}"
+
+- name: Report the cluster
+  ansible.builtin.debug:
+    msg:
+      - "API: {{ ocp_cluster_install_wait_api_url }}"
+      - "Console: {{ ocp_cluster_install_wait_console_url }}"
+      - "kubeconfig: {{ ocp_cluster_install_wait_kubeconfig }}"
+      - "kubeadmin password file: {{ ocp_cluster_install_wait_kubeadmin_password_file }} (read with sudo cat)"

@@ -1,0 +1,40 @@
+# Resolve ipxe_efi_build to one archive member and its pin.
+# full is ipxeboot/x86_64/ipxe.efi (iPXE's own NIC drivers).
+# snponly is ipxeboot/x86_64/snponly.efi (the firmware SNP driver).
+# The role default is snponly. Set ipxe_efi_build in the edge host
+# or group inventory (host_vars or group_vars). The seed does not.
+# An unknown value stops the play before any copy. The staged name
+# stays ipxe.efi, so DHCP is unchanged.
+- name: Refuse an unknown UEFI iPXE build
+  ansible.builtin.assert:
+    that:
+      - ipxe_efi_build | default('snponly') in ['full', 'snponly']
+    fail_msg: >-
+      ipxe_efi_build must be full or snponly. The default is snponly.
+      full is opt-in and stages ipxeboot/x86_64/ipxe.efi.
+      snponly stages ipxeboot/x86_64/snponly.efi (the firmware SNP
+      driver). {{ ipxe_efi_build | default('unset', true) }} was refused.
+      ipxe.efi was not staged.
+
+- name: Record the UEFI iPXE member and pin
+  vars:
+    ipxe_efi_build_members:
+      full: "{{ ipxe_efi_full_member }}"
+      snponly: "{{ ipxe_efi_snponly_member }}"
+    ipxe_efi_build_sha256:
+      full: "{{ ipxe_efi_full_sha256 }}"
+      snponly: "{{ ipxe_efi_snponly_sha256 }}"
+  ansible.builtin.set_fact:
+    ipxe_efi_selected_member: "{{ ipxe_efi_build_members[ipxe_efi_build | default('snponly')] }}"
+    ipxe_efi_selected_sha256: "{{ ipxe_efi_build_sha256[ipxe_efi_build | default('snponly')] }}"
+
+- name: Require the selected UEFI iPXE member and pin
+  ansible.builtin.assert:
+    that:
+      - ipxe_efi_selected_member is match('^ipxeboot/[A-Za-z0-9._/-]+$')
+      - "'..' not in ipxe_efi_selected_member"
+      - ipxe_efi_selected_sha256 is match('^[0-9a-fA-F]{64}$')
+    fail_msg: >-
+      The {{ ipxe_efi_build | default('snponly') }} UEFI iPXE build needs
+      its member path and sha256 pin from versions.yml.
+      ipxe.efi was not staged.

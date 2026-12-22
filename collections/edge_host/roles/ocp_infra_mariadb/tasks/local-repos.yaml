@@ -1,0 +1,49 @@
+- name: Confirm the local BaseOS repository is on disk
+  ansible.builtin.stat:
+    path: /var/www/html/pub/repos/rhel-9-for-x86_64-baseos-rpms/repodata/repomd.xml
+  register: edge_baseos_repomd
+
+- name: Confirm the local AppStream repository is on disk
+  ansible.builtin.stat:
+    path: /var/www/html/pub/repos/rhel-9-for-x86_64-appstream-rpms/repodata/repomd.xml
+  register: edge_appstream_repomd
+
+- name: Require the copied BaseOS and AppStream repositories
+  ansible.builtin.assert:
+    that:
+      - edge_baseos_repomd.stat.exists
+      - edge_appstream_repomd.stat.exists
+    fail_msg: >-
+      The local BaseOS or AppStream repository has no repodata.
+      The builder provides those trees from the CDN sync or the RHEL DVD.
+
+- name: Point dnf at the local RHEL repositories
+  ansible.builtin.copy:
+    dest: /etc/yum.repos.d/local-redhat.repo
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [local-baseos]
+      name=RHEL 9 BaseOS - Local Sync
+      baseurl=file:///var/www/html/pub/repos/rhel-9-for-x86_64-baseos-rpms
+      enabled=1
+      gpgcheck=1
+      gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
+
+      [local-appstream]
+      name=RHEL 9 Appstream - Local Sync
+      baseurl=file:///var/www/html/pub/repos/rhel-9-for-x86_64-appstream-rpms
+      enabled=1
+      gpgcheck=1
+      gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
+
+- name: Record the local repository selection
+  ansible.builtin.set_fact:
+    edge_dnf_disablerepo:
+      - "*"
+    edge_dnf_enablerepo:
+      - local-baseos
+      - local-appstream
+    edge_dnf_disable_plugin:
+      - subscription-manager

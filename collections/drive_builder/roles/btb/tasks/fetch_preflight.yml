@@ -1,0 +1,104 @@
+---
+# Audit #3 and #4. Checks that run before fetch downloads anything, so a
+# missing tool, DVD, digest, or disk space fails in seconds instead of
+# hours in. Each check prints every problem it finds. Nothing here
+# downloads, writes, or changes a signature or checksum rule; the
+# downloads keep their own checks.
+# Same pattern as tasks/reposync_keyring.yml (#41): one task file with
+# documented inputs, each check a script called by argv with
+# changed_when: false and check_mode: false, failing with a plain message
+# before any download. The signing-key check itself stays in
+# reposync_keyring.yml and is not repeated here; the tools check below
+# only makes sure rpm and gpg, which it needs, are installed.
+#
+# Inputs (vars): btb_fetch_required_commands, btb_fetch_space_check_enabled,
+#   btb_fetch_space_estimates_gb, btb_fetch_tmp_dir (defaults/main.yml),
+#   rhel_dvd_file, drive_stage, cache_dir, btb_root, btb_container_pulls.
+# Output: none. A failed check stops the play.
+
+- name: Preflight | Require the commands fetch runs
+  ansible.builtin.command:
+    argv: "{{ ['python3', btb_root ~ '/scripts/fetch_preflight.py', 'tools', '--dnf-reposync', '--require']
+              + btb_fetch_required_commands }}"
+  changed_when: false
+  check_mode: false
+  tags: [preflight]
+
+- name: Preflight | Find the Red Hat entitlement certificate
+  ansible.builtin.find:
+    paths: /etc/pki/entitlement
+    patterns: "*.pem"
+    excludes: "*-key.pem"
+  register: btb_preflight_entitlement
+  tags: [preflight]
+
+# reposync.yml syncs AppStream from the CDN only with exactly one
+# certificate. Otherwise stage-mariadb.py reads the DVD with xorriso.
+- name: Preflight | Require the RHEL DVD and xorriso when AppStream is not synced
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/fetch_preflight.py"
+      - dvd
+      - --appstream-marker
+      - "{{ drive_stage }}/html/pub/repos/rhel-9-for-x86_64-appstream-rpms/.btb-reposync-ok"
+      - --cert-count
+      - "{{ btb_preflight_entitlement.matched | default(0) }}"
+      - --dvd
+      - "{{ rhel_dvd_file }}"
+  changed_when: false
+  check_mode: false
+  tags: [preflight]
+
+- name: Preflight | Require a recorded digest for every pinned image
+  ansible.builtin.command:
+    argv: "{{ ['python3', btb_root ~ '/scripts/fetch_preflight.py', 'digests',
+               '--digests', btb_root ~ '/manifest/image-digests.txt', '--ref']
+              + (btb_container_pulls | map(attribute='pull') | list) }}"
+  changed_when: false
+  check_mode: false
+  tags: [preflight]
+
+- name: Preflight | Read the RHEL DVD size for the verified copy assemble makes
+  ansible.builtin.stat:
+    path: "{{ rhel_dvd_file }}"
+    get_checksum: false
+  register: btb_preflight_dvd
+  when: btb_fetch_space_check_enabled | bool
+  tags: [preflight]
+
+# The stage data lives in btb_root/artifacts (scripts/link-artifacts.sh);
+# du -sL of drive_stage counts it. Assemble later writes a second DVD copy
+# to btb_root/cache/rhel-dvd.verified.iso.
+- name: Preflight | Check free disk space against the estimates
+  vars:
+    # Extra vars and inventory vars replace a whole dict, so a partial
+    # override such as {"stage": 100} would drop the other keys. Merge it
+    # over the defaults instead.
+    btb_preflight_estimates: >-
+      {{ btb_fetch_space_estimates_default_gb
+         | combine(btb_fetch_space_estimates_gb | default({})) }}
+    btb_preflight_dvd_gb: "{{ ((btb_preflight_dvd.stat.size | default(0)) / 1073741824) | round(2) }}"
+    btb_preflight_space_items: >-
+      {{
+        ['stage=' ~ btb_root ~ '/artifacts=' ~ btb_preflight_estimates.stage ~ '=' ~ drive_stage,
+         'oc-mirror cache=' ~ cache_dir ~ '/oc-mirror=' ~ btb_preflight_estimates.oc_mirror_cache,
+         'temporary downloads=' ~ btb_fetch_tmp_dir ~ '=' ~ btb_preflight_estimates.tmp ~ '=-']
+        + (['RHEL DVD copy=' ~ btb_root ~ '/cache/rhel-dvd.verified.iso=' ~ btb_preflight_dvd_gb]
+           if (btb_preflight_dvd.stat.exists | default(false)) else [])
+      }}
+  ansible.builtin.command:
+    argv: "{{ ['python3', btb_root ~ '/scripts/fetch_preflight.py', 'space']
+              + (btb_preflight_space_items | map('regex_replace', '^', '--item=') | list)
+              + ['--containers-estimate', btb_preflight_estimates.podman_storage | string] }}"
+  register: btb_preflight_space
+  changed_when: false
+  check_mode: false
+  when: btb_fetch_space_check_enabled | bool
+  tags: [preflight]
+
+- name: Preflight | Show the disk space budget
+  ansible.builtin.debug:
+    msg: "{{ btb_preflight_space.stdout_lines }}"
+  when: btb_fetch_space_check_enabled | bool
+  tags: [preflight]

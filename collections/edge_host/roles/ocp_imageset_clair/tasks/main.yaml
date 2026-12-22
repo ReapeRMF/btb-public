@@ -1,0 +1,14 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Install Clair
+  import_tasks: install-clair.yaml
+  tags:
+    - Clair
+    - clair
+
+- name: Configure Clair
+  import_tasks: configure-clair.yaml
+  tags:
+    - Clair
+    - clair

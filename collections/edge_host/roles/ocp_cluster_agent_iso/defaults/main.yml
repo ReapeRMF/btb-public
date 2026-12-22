@@ -1,0 +1,61 @@
+---
+# Build the OpenShift agent ISO from install-config.yaml and agent-config.yaml.
+# Paths match the 4.20.36 bare-metal layout the other ocp_cluster_* roles use.
+# Set ocp_cluster_install_dir once to move all three install roles, or
+# override the role variable per site in the inventory.
+
+# Directory openshift-install runs in. It receives the ISO, auth/, and the
+# installer state. The installer consumes (deletes) the two config files
+# here, so the role keeps a copy in <install_dir>/.btb-src/.
+ocp_cluster_agent_iso_install_dir: "{{ ocp_cluster_install_dir | default('/opt/ocp/baremetal/4.20.36/install') }}"
+
+# Where install-config.yaml and agent-config.yaml are read from. When the
+# pair is not there (already consumed), the kept copy in .btb-src is used.
+ocp_cluster_agent_iso_source_dir: "{{ ocp_cluster_agent_iso_install_dir }}"
+
+# The 4.20.36 archive openshift-install-rhel9-amd64.tar.gz holds this one
+# file (pins/versions.yml openshift_install_sha256).
+ocp_cluster_agent_iso_installer_bin: "{{ ocp_cluster_agent_iso_install_dir | dirname }}/openshift-install-fips"
+
+# Name openshift-install gives the ISO for x86_64.
+ocp_cluster_agent_iso_iso_filename: agent.x86_64.iso
+
+# agent create image needs nmstatectl for static networkConfig.
+ocp_cluster_agent_iso_nmstatectl_required: true
+ocp_cluster_agent_iso_nmstatectl_path: /usr/bin/nmstatectl
+
+# Air-gap preflight: refuse a pair whose install-config.yaml has no
+# imageDigestSources (or the older imageContentSources) and no
+# additionalTrustBundle certificate. Without them the nodes try to pull from
+# the internet and fail late. Set false only for a connected install.
+ocp_cluster_agent_iso_airgapped: true
+
+# true: only validate the pair with "agent create cluster-manifests" in a
+# scratch copy. Nothing in the install dir changes. Runs in --check too.
+ocp_cluster_agent_iso_verify_only: false
+
+# Optional: copy the ISO where httpd serves it (for Redfish virtual media).
+# The ISO's ignition is expected to carry the pull secret from
+# install-config.yaml, that is the mirror registry credentials (needs
+# live-run verification). httpd serves it over plain HTTP with no login (the BMC
+# cannot log in), so keep the file group-readable by httpd only and limit
+# which networks may fetch it. See README.md "Published ISO exposure".
+ocp_cluster_agent_iso_publish_enabled: false
+ocp_cluster_agent_iso_publish_dir: /var/www/html/pub/ocp-agent
+# Group httpd runs as (apache on RHEL). The ISO is 0640 and its directory
+# 0750, so local users outside this group cannot read it.
+ocp_cluster_agent_iso_publish_group: apache
+ocp_cluster_agent_iso_publish_mode: "0640"
+# Networks (CIDR or address) that may fetch the ISO, normally the BMC
+# network, for example ["192.0.2.0/24"]. Non-empty writes an httpd
+# "Require ip" drop-in for the publish dir and reloads httpd. Empty writes
+# no drop-in, so any host that reaches httpd can fetch the ISO.
+ocp_cluster_agent_iso_publish_allowed_networks: []
+ocp_cluster_agent_iso_publish_httpd_conf: /etc/httpd/conf.d/btb-ocp-agent-iso.conf
+# Reload httpd when the drop-in changes. false leaves the reload to you.
+ocp_cluster_agent_iso_publish_httpd_reload: true
+
+# Rebuild even when the stamped inputs match, and allow a rebuild in a dir
+# where an install started, the nodes booted or the install finished. A
+# forced rebuild removes those markers. Shared with the other install roles.
+ocp_cluster_agent_iso_force: "{{ ocp_cluster_install_force | default(false) }}"

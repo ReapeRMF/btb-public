@@ -1,0 +1,12 @@
+---
+# Point the role at vaulted group_vars. Do not commit the secret.
+# vault_ilo_username and vault_ilo_password are the usual names.
+ilo_pxe_prep_username: "{{ vault_ilo_username }}"
+ilo_pxe_prep_password: "{{ vault_ilo_password }}"
+ilo_pxe_prep_snapshot_dir: /var/lib/ilo-pxe-prep/snapshots
+# Leave certificate verification on. Factory self-signed iLO certificates
+# need ilo_pxe_prep_validate_certs: false or an ilo_pxe_prep_ca_path bundle.
+ilo_pxe_prep_nic:
+  location: lom
+  instance: 1
+  port: 1

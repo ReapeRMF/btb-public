@@ -1,0 +1,425 @@
+---
+- name: Resolve the auth file
+  block:
+    - name: Require ansible-vault
+      ansible.builtin.command:
+        argv:
+          - ansible-vault
+          - --version
+      register: _pull_secret_vault_bin
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Explain a missing ansible-vault
+      ansible.builtin.fail:
+        msg: >-
+          ansible-vault is not on PATH. Install ansible-core before using
+          this role. The role shells out to ansible-vault.
+      when: _pull_secret_vault_bin.rc | default(1) | int != 0
+
+    - name: Require a vault destination
+      ansible.builtin.fail:
+        msg: Set _pull_secret_vault_dest to the encrypted drive copy.
+      when: _pull_secret_vault_dest | default('') | length == 0
+
+    - name: Require a vault-id client
+      ansible.builtin.fail:
+        msg: >-
+          Set _pull_secret_vault_id_client to the vault-id client script.
+          The password comes from that client, never from argv.
+      when: _pull_secret_vault_id_client | default('') | length == 0
+
+    - name: Record the vault-id client
+      ansible.builtin.stat:
+        path: "{{ _pull_secret_vault_id_client }}"
+      register: _pull_secret_client_stat
+
+    - name: Explain a missing vault-id client
+      ansible.builtin.fail:
+        msg: >-
+          The vault-id client {{ _pull_secret_vault_id_client }} does not exist.
+      when: not (_pull_secret_client_stat.stat.exists | default(false))
+
+    - name: Create a private work directory when the caller did not set one
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: auth-document-
+      register: _pull_secret_tmpdir
+      changed_when: false
+      when: _pull_secret_work_dir | default('') | length == 0
+      check_mode: false
+
+    - name: Remember the work directory
+      ansible.builtin.set_fact:
+        _pull_secret_work_dir: "{{ _pull_secret_tmpdir.path }}"
+      changed_when: false
+      when: _pull_secret_work_dir | default('') | length == 0
+
+    - name: Create the work directory
+      ansible.builtin.file:
+        path: "{{ _pull_secret_work_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Remember private paths outside the drive stage
+      ansible.builtin.set_fact:
+        _pull_secret_plain_path: "{{
+          (_pull_secret_temp_path | default('') | length > 0)
+          | ternary(
+              _pull_secret_temp_path,
+              _pull_secret_work_dir ~ '/document.json'
+            )
+          }}"
+        _pull_secret_cipher_path: "{{ _pull_secret_work_dir }}/document.vault"
+        _pull_secret_stamp_path: "{{ _pull_secret_work_dir }}/document.sha256"
+      changed_when: false
+
+    - name: Record whether an offline token is set
+      ansible.builtin.set_fact:
+        _pull_secret_token_present: "{{ _pull_secret_offline_token | default('') | length > 0 }}"
+      no_log: true
+      changed_when: false
+
+    - name: Record the hand-placed file
+      ansible.builtin.stat:
+        path: "{{ _pull_secret_manual_path }}"
+      register: _pull_secret_manual_stat
+      no_log: true
+      when: _pull_secret_manual_path | default('') | length > 0
+
+    - name: Use the hand-placed file
+      ansible.builtin.set_fact:
+        _pull_secret_source_path: "{{ _pull_secret_manual_path }}"
+        _pull_secret_ephemeral: false
+        _pull_secret_runtime_path: "{{ _pull_secret_manual_path }}"
+      no_log: true
+      changed_when: false
+      when:
+        - _pull_secret_manual_stat.stat.exists | default(false)
+        - _pull_secret_manual_stat.stat.size | default(0) | int > 0
+
+    - name: Read the drive copy
+      ansible.builtin.stat:
+        path: "{{ _pull_secret_vault_dest }}"
+      register: _pull_secret_vault_stat
+
+    - name: Skip the network in check mode when no local file is present
+      ansible.builtin.set_fact:
+        _pull_secret_skip_network: "{{
+          (ansible_check_mode | bool)
+          and (_pull_secret_source_path is not defined)
+          and (_pull_secret_online_fetch_enabled | bool)
+          }}"
+      changed_when: false
+
+    - name: Decrypt a saved copy before contacting the network
+      ansible.builtin.command:
+        argv:
+          - ansible-vault
+          - decrypt
+          - --vault-id
+          - "{{ _pull_secret_vault_id }}@{{ _pull_secret_vault_id_client }}"
+          - --output
+          - "{{ _pull_secret_plain_path }}"
+          - "{{ _pull_secret_vault_dest }}"
+      register: _pull_secret_cached
+      changed_when: false
+      failed_when: false
+      no_log: true
+      when:
+        - _pull_secret_source_path is not defined
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_refresh | bool)
+        - not (_pull_secret_skip_network | bool)
+        - _pull_secret_vault_stat.stat.exists | default(false)
+
+    - name: Restrict the decrypted copy
+      ansible.builtin.file:
+        path: "{{ _pull_secret_plain_path }}"
+        mode: "0600"
+      no_log: true
+      when: _pull_secret_cached.rc | default(1) | int == 0
+
+    - name: Check the saved copy
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ role_path }}/files/validate_document.py"
+          - "{{ _pull_secret_plain_path }}"
+          - "{{ _pull_secret_required_registries | difference(_pull_secret_skip_registries) | join(',') }}"
+      register: _pull_secret_cached_check
+      changed_when: false
+      failed_when: false
+      no_log: true
+      check_mode: false
+      when: _pull_secret_cached.rc | default(1) | int == 0
+
+    - name: Reuse a saved copy that opens and validates
+      ansible.builtin.set_fact:
+        _pull_secret_source_path: "{{ _pull_secret_plain_path }}"
+        _pull_secret_ephemeral: true
+        _pull_secret_runtime_path: "{{ _pull_secret_plain_path }}"
+        _pull_secret_from_cache: true
+      no_log: true
+      changed_when: false
+      when: _pull_secret_cached_check.rc | default(1) | int == 0
+
+    - name: Remove a saved copy that did not validate
+      ansible.builtin.file:
+        path: "{{ _pull_secret_plain_path }}"
+        state: absent
+      no_log: true
+      when:
+        - _pull_secret_cached.rc | default(1) | int == 0
+        - _pull_secret_cached_check.rc | default(1) | int != 0
+
+    - name: Stop when neither source is available
+      ansible.builtin.fail:
+        msg: >-
+          No hand-placed file at {{ _pull_secret_manual_path | default('') }}.
+          Online fetch is off. Set _pull_secret_online_fetch_enabled to true
+          and provide RH_OFFLINE_TOKEN, or place the file.
+      when:
+        - _pull_secret_source_path is not defined
+        - not (_pull_secret_online_fetch_enabled | bool)
+        - not (_pull_secret_skip_network | bool)
+
+    - name: Require an offline token before the exchange
+      ansible.builtin.fail:
+        msg: >-
+          RH_OFFLINE_TOKEN is empty. Export it, or run the online example
+          on a terminal so it can prompt without echoing.
+      when:
+        - _pull_secret_source_path is not defined
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_skip_network | bool)
+        - not (_pull_secret_token_present | bool)
+
+    - name: Exchange the offline token
+      ansible.builtin.uri:
+        url: "{{ _pull_secret_sso_url }}"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: refresh_token
+          client_id: cloud-services
+          refresh_token: "{{ _pull_secret_offline_token }}"
+        status_code: 200
+        return_content: true
+        timeout: "{{ _pull_secret_uri_timeout }}"
+        validate_certs: "{{ _pull_secret_validate_certs }}"
+      register: _pull_secret_sso
+      no_log: true
+      when:
+        - _pull_secret_source_path is not defined
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_skip_network | bool)
+
+    - name: Request the access document
+      ansible.builtin.uri:
+        url: "{{ _pull_secret_access_token_url }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ _pull_secret_sso.json.access_token }}"
+        status_code: 200
+        return_content: true
+        timeout: "{{ _pull_secret_uri_timeout }}"
+        validate_certs: "{{ _pull_secret_validate_certs }}"
+      register: _pull_secret_access
+      no_log: true
+      when:
+        - _pull_secret_source_path is not defined
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_skip_network | bool)
+
+    - name: Record whether the online response is an object
+      ansible.builtin.set_fact:
+        _pull_secret_online_object: "{{ _pull_secret_access.json is mapping }}"
+      no_log: true
+      changed_when: false
+      when:
+        - _pull_secret_source_path is not defined
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_skip_network | bool)
+
+    - name: Reject an online response that is not a JSON object
+      ansible.builtin.fail:
+        msg: The online response is not a JSON object.
+      when:
+        - _pull_secret_source_path is not defined
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_skip_network | bool)
+        - not (_pull_secret_online_object | bool)
+
+    - name: Write the online document outside the drive stage
+      ansible.builtin.copy:
+        dest: "{{ _pull_secret_plain_path }}"
+        content: "{{ _pull_secret_access.json | to_json }}"
+        mode: "0600"
+      no_log: true
+      when:
+        - _pull_secret_source_path is not defined
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_skip_network | bool)
+
+    - name: Remember the online document
+      ansible.builtin.set_fact:
+        _pull_secret_source_path: "{{ _pull_secret_plain_path }}"
+        _pull_secret_ephemeral: true
+        _pull_secret_runtime_path: "{{ _pull_secret_plain_path }}"
+      no_log: true
+      changed_when: false
+      when:
+        - _pull_secret_source_path is not defined
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_skip_network | bool)
+
+    - name: Check the selected document
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ role_path }}/files/validate_document.py"
+          - "{{ _pull_secret_source_path }}"
+          - "{{ _pull_secret_required_registries | difference(_pull_secret_skip_registries) | join(',') }}"
+      register: _pull_secret_auth_document_check
+      changed_when: false
+      failed_when: false
+      no_log: true
+      check_mode: false
+      when:
+        - _pull_secret_source_path is defined
+        - not (_pull_secret_from_cache | default(false) | bool)
+
+    - name: Report a document problem
+      ansible.builtin.fail:
+        msg: "{{ _pull_secret_auth_document_check.stdout | default('The document was rejected.') }}"
+      when:
+        - _pull_secret_source_path is defined
+        - not (_pull_secret_from_cache | default(false) | bool)
+        - (_pull_secret_auth_document_check | default({})).rc | default(1) | int != 0
+
+    - name: Hash the validated document
+      ansible.builtin.stat:
+        path: "{{ _pull_secret_source_path }}"
+        checksum_algorithm: sha256
+        get_checksum: true
+      register: _pull_secret_hash
+      no_log: true
+      when: _pull_secret_source_path is defined
+
+    - name: Read the previous stamp
+      ansible.builtin.slurp:
+        src: "{{ _pull_secret_stamp_path }}"
+      register: _pull_secret_stamp
+      failed_when: false
+      no_log: true
+      when: _pull_secret_source_path is defined
+
+    - name: Test-decrypt the drive copy with the current password
+      ansible.builtin.command:
+        argv:
+          - ansible-vault
+          - view
+          - --vault-id
+          - "{{ _pull_secret_vault_id }}@{{ _pull_secret_vault_id_client }}"
+          - "{{ _pull_secret_vault_dest }}"
+      register: _pull_secret_opened
+      changed_when: false
+      failed_when: false
+      no_log: true
+      when:
+        - _pull_secret_source_path is defined
+        - _pull_secret_vault_stat.stat.exists | default(false)
+        - (_pull_secret_stamp.content | default('') | b64decode | trim)
+          == (_pull_secret_hash.stat.checksum | default(''))
+
+    - name: Decide whether the drive copy is current
+      ansible.builtin.set_fact:
+        _pull_secret_vault_current: "{{
+          (_pull_secret_vault_stat.stat.exists | default(false) | bool)
+          and ((_pull_secret_stamp.content | default('') | b64decode | trim)
+          == (_pull_secret_hash.stat.checksum | default('')))
+          and (((_pull_secret_opened | default({})).rc | default(1) | int) == 0)
+          }}"
+      no_log: true
+      changed_when: false
+      when: _pull_secret_source_path is defined
+
+    - name: Create the drive secrets directory
+      ansible.builtin.file:
+        path: "{{ _pull_secret_vault_dest | dirname }}"
+        state: directory
+        mode: "0700"
+      when:
+        - _pull_secret_source_path is defined
+        - not (_pull_secret_vault_current | default(false) | bool)
+        - not (ansible_check_mode | bool)
+
+    - name: Store the encrypted drive copy
+      when:
+        - _pull_secret_source_path is defined
+        - not (_pull_secret_vault_current | default(false) | bool)
+        - not (ansible_check_mode | bool)
+      block:
+        - name: Encrypt to a temporary file
+          ansible.builtin.command:
+            argv:
+              - ansible-vault
+              - encrypt
+              - --vault-id
+              - "{{ _pull_secret_vault_id }}@{{ _pull_secret_vault_id_client }}"
+              - --output
+              - "{{ _pull_secret_cipher_path }}"
+              - "{{ _pull_secret_source_path }}"
+          changed_when: true
+          no_log: true
+
+        - name: Move the vault into place
+          ansible.builtin.copy:
+            src: "{{ _pull_secret_cipher_path }}"
+            dest: "{{ _pull_secret_vault_dest }}"
+            mode: "0600"
+            remote_src: true
+          no_log: true
+
+        - name: Remove the temporary vault
+          ansible.builtin.file:
+            path: "{{ _pull_secret_cipher_path }}"
+            state: absent
+          no_log: true
+
+        - name: Record the stamp outside the drive stage
+          ansible.builtin.copy:
+            dest: "{{ _pull_secret_stamp_path }}"
+            content: "{{ _pull_secret_hash.stat.checksum }}\n"
+            mode: "0600"
+          no_log: true
+      rescue:
+        - name: Remove a temporary vault after a failed encrypt
+          ansible.builtin.file:
+            path: "{{ _pull_secret_cleanup_path }}"
+            state: absent
+          loop:
+            - "{{ _pull_secret_cipher_path }}"
+          loop_control:
+            loop_var: _pull_secret_cleanup_path
+          no_log: true
+
+        - name: Report that the drive copy was not encrypted
+          ansible.builtin.fail:
+            msg: The drive copy could not be encrypted with the shared password.
+
+  always:
+    - name: Shred the work directory plaintext
+      ansible.builtin.command:
+        argv:
+          - shred
+          - -u
+          - "{{ _pull_secret_work_dir }}/document.json"
+      when:
+        - _pull_secret_work_dir | default('') | length > 0
+        - not (ansible_check_mode | bool)
+      changed_when: false
+      failed_when: false
+      no_log: true

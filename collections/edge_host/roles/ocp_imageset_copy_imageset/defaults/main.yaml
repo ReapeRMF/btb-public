@@ -1,0 +1,12 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_imageset_copy_imageset_source_dir: "{{ copy_imageset_source_dir | default('/var/ocp') }}"
+ocp_imageset_copy_imageset_dest_dir: "{{ copy_imageset_dest_dir | default('/mnt') }}"
+
+# The pre-prefix names the aliases above read. tasks/deprecated-names.yaml
+# reports which of them are set. Exact names, because some prefixes are
+# shared with variables of other roles.
+_ocp_imageset_copy_imageset_deprecated_names:
+  - copy_imageset_dest_dir
+  - copy_imageset_source_dir

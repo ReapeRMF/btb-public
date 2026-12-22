@@ -1,0 +1,14 @@
+---
+galaxy_info:
+  author: ReapeRMF
+  description: >-
+    Prepare an HPE iLO 5 or iLO 6 node for PXE, and restore the
+    original boot settings from the controller snapshot.
+  license: MIT-0
+  min_ansible_version: "2.14"
+# community.general >= 7.5.0 is the runtime floor (the SetSecureBoot
+# release). This role writes Secure Boot with uri, not SetSecureBoot,
+# because 8.3.0 SetSecureBoot skips a matching active value.
+# SetOneTimeBoot's boot_override_mode dates to 3.5.0. This repo pins
+# 8.3.0 in requirements.yml. The role does not depend on hpe.ilo.
+dependencies: []

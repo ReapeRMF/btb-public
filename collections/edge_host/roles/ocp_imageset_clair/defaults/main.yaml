@@ -1,0 +1,42 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_imageset_clair_domain_name: "{{ clair_domain_name | default('example.internal') }}"
+ocp_imageset_clair_server_fqdn: "{{ clair_server_fqdn | default('clair.' ~ ocp_imageset_clair_domain_name) }}"
+ocp_imageset_clair_podman_authfile: "{{ clair_podman_authfile | default('/root/.docker/config.json') }}"
+
+ocp_imageset_clair_db_container_name: "{{ clair_db_container_name | default('postgresql-clair') }}"
+ocp_imageset_clair_db_container_image: >-
+  {{ clair_db_container_image | default('registry.redhat.io/rhel8/postgresql-13') }}
+ocp_imageset_clair_db_container_local_image: "{{ clair_db_container_local_image | default(false) }}"
+
+ocp_imageset_clair_local_dir: "{{ clair_local_dir | default('/var/clair') }}"
+ocp_imageset_clair_local_db_dir: >-
+  {{ clair_local_db_dir | default(ocp_imageset_clair_local_dir ~ '/postgres-clair') }}
+
+ocp_imageset_clair_db: "{{ clair_db | default('clair') }}"
+ocp_imageset_clair_db_username: "{{ clair_db_username | default('clair') }}"
+
+_ocp_imageset_clair_db_password: "{{ _clair_db_password | default('') }}"
+_ocp_imageset_clair_db_admin_password: "{{ _clair_db_admin_password | default('') }}"
+ocp_imageset_clair_db_password: "{{ clair_db_password | default(_ocp_imageset_clair_db_password) }}"
+ocp_imageset_clair_db_admin_password: "{{ clair_db_admin_password | default(_ocp_imageset_clair_db_admin_password) }}"
+
+# The pre-prefix names the aliases above read. tasks/deprecated-names.yaml
+# reports which of them are set. Exact names, because some prefixes are
+# shared with variables of other roles.
+_ocp_imageset_clair_deprecated_names:
+  - _clair_db_admin_password
+  - _clair_db_password
+  - clair_db
+  - clair_db_admin_password
+  - clair_db_container_image
+  - clair_db_container_local_image
+  - clair_db_container_name
+  - clair_db_password
+  - clair_db_username
+  - clair_domain_name
+  - clair_local_db_dir
+  - clair_local_dir
+  - clair_podman_authfile
+  - clair_server_fqdn

@@ -1,0 +1,17 @@
+[Unit]
+Description=Metal UI
+After=network-online.target {{ _ocp_infra_metal_ui_db_service_name }}.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-{{ _ocp_infra_metal_ui_db_env_file }}
+ExecStartPre=-/usr/bin/podman rm --force --ignore {{ _ocp_infra_metal_ui_container_name }}
+ExecStart=/usr/bin/podman run --rm --name {{ _ocp_infra_metal_ui_container_name }} --pull=never --network host --userns=keep-id:uid={{ _ocp_infra_metal_ui_user }},gid={{ _ocp_infra_metal_ui_user }} --volume {{ _ocp_infra_metal_ui_state_dir }}:{{ _ocp_infra_metal_ui_state_dir }}:Z --volume {{ _ocp_infra_metal_ui_tls_dir }}:/tls:ro,Z --env-file {{ _ocp_infra_metal_ui_db_env_file }} --env HOST={{ _ocp_infra_metal_ui_bind_address }} --env PORT={{ _ocp_infra_metal_ui_port }} --env ANSIBLE_WORKING_DIR=/var/lib --env OCP_METAL_UI_DB_HOST={{ _ocp_infra_metal_ui_db_host }} --env OCP_METAL_UI_DB_PORT={{ _ocp_infra_metal_ui_db_port }} --env OCP_METAL_UI_DB_NAME={{ _ocp_infra_metal_ui_db_name }} --env OCP_METAL_UI_DB_USER={{ _ocp_infra_metal_ui_db_user }} --env TLS_CERT_FILE=/tls/tls.crt --env TLS_KEY_FILE=/tls/tls.key {{ _ocp_infra_metal_ui_image }}
+ExecStop=/usr/bin/podman stop --ignore --time 10 {{ _ocp_infra_metal_ui_container_name }}
+ExecStopPost=-/usr/bin/podman rm --force --ignore {{ _ocp_infra_metal_ui_container_name }}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

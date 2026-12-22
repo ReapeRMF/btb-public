@@ -1,0 +1,140 @@
+---
+# Build or verify the agent ISO. See README.md for the stamp rules.
+
+- name: Require the installer binary
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_agent_iso_installer_bin }}"
+  register: _ocp_cluster_agent_iso_bin
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Stop when the installer binary is missing
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_agent_iso_bin.stat.exists
+      - _ocp_cluster_agent_iso_bin.stat.executable | default(false)
+    fail_msg: >-
+      {{ ocp_cluster_agent_iso_installer_bin }} is missing or not executable.
+      Stage it with the ocp_cluster_installer role (edge play tag
+      ocp_installer) or set ocp_cluster_agent_iso_installer_bin.
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Check nmstatectl
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_agent_iso_nmstatectl_path }}"
+  register: _ocp_cluster_agent_iso_nmstatectl
+  when: ocp_cluster_agent_iso_nmstatectl_required | bool
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Stop when nmstatectl is missing
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_agent_iso_nmstatectl.stat.exists
+    fail_msg: >-
+      {{ ocp_cluster_agent_iso_nmstatectl_path }} is missing. openshift-install
+      needs it for the static networkConfig in agent-config.yaml. Install the
+      nmstate package from the local AppStream mirror, or set
+      ocp_cluster_agent_iso_nmstatectl_required=false if agent-config.yaml has
+      no networkConfig.
+  when: ocp_cluster_agent_iso_nmstatectl_required | bool
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Find the config pair
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  loop:
+    - "{{ ocp_cluster_agent_iso_source_dir }}/install-config.yaml"
+    - "{{ ocp_cluster_agent_iso_source_dir }}/agent-config.yaml"
+    - "{{ ocp_cluster_agent_iso_install_dir }}/.btb-src/install-config.yaml"
+    - "{{ ocp_cluster_agent_iso_install_dir }}/.btb-src/agent-config.yaml"
+  register: _ocp_cluster_agent_iso_pair
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Choose the source of the config pair
+  ansible.builtin.set_fact:
+    _ocp_cluster_agent_iso_src: >-
+      {{ (_new[0].stat.exists and _new[1].stat.exists)
+         | ternary(ocp_cluster_agent_iso_source_dir,
+                   (_kept[0].stat.exists and _kept[1].stat.exists)
+                   | ternary(ocp_cluster_agent_iso_install_dir ~ '/.btb-src', '')) }}
+    _ocp_cluster_agent_iso_input_sums: >-
+      {{ (_new[0].stat.exists and _new[1].stat.exists)
+         | ternary([_new[0].stat.checksum | default(''), _new[1].stat.checksum | default('')],
+                   [_kept[0].stat.checksum | default(''), _kept[1].stat.checksum | default('')]) }}
+  vars:
+    _new: "{{ _ocp_cluster_agent_iso_pair.results[0:2] }}"
+    _kept: "{{ _ocp_cluster_agent_iso_pair.results[2:4] }}"
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Stop when there is no config pair
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_agent_iso_src | length > 0
+    fail_msg: >-
+      install-config.yaml and agent-config.yaml are not both in
+      {{ ocp_cluster_agent_iso_source_dir }}, and no kept copy is in
+      {{ ocp_cluster_agent_iso_install_dir }}/.btb-src. Render them first
+      (step 02, ocp-preinstall-config.yaml, or render_agent_install.yml).
+  tags: [ocp_cluster_agent_iso, iso]
+
+# The file carries the mirror credentials, so it is read with no_log and
+# only two booleans are kept. The assert prints the booleans' meaning only.
+- name: Read install-config.yaml for the air-gap preflight
+  ansible.builtin.slurp:
+    src: "{{ _ocp_cluster_agent_iso_src }}/install-config.yaml"
+  register: _ocp_cluster_agent_iso_ic
+  when: ocp_cluster_agent_iso_airgapped | bool
+  no_log: true
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Check install-config.yaml for the mirror and its CA
+  ansible.builtin.set_fact:
+    _ocp_cluster_agent_iso_has_mirrors: >-
+      {{ _ic is regex('(?m)^(imageDigestSources|imageContentSources):') }}
+    _ocp_cluster_agent_iso_has_ca: >-
+      {{ (_ic is regex('(?m)^additionalTrustBundle:')) and ('BEGIN CERTIFICATE' in _ic) }}
+    # Drop the file content from the registered result.
+    _ocp_cluster_agent_iso_ic: {}
+  vars:
+    _ic: "{{ _ocp_cluster_agent_iso_ic.content | b64decode }}"
+  when: ocp_cluster_agent_iso_airgapped | bool
+  no_log: true
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Stop when install-config.yaml is not set up for the air gap
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_agent_iso_has_mirrors | bool
+      - _ocp_cluster_agent_iso_has_ca | bool
+    fail_msg: >-
+      {{ _ocp_cluster_agent_iso_src }}/install-config.yaml is not ready for an
+      air-gapped install:
+      {{ '' if _ocp_cluster_agent_iso_has_mirrors | bool else _no_mirrors }}
+      {{ '' if _ocp_cluster_agent_iso_has_ca | bool else _no_ca }}
+      the nodes would try to pull from the internet. Render the pair again
+      (step 02 fills both from the edge vars), or set
+      ocp_cluster_agent_iso_airgapped=false for a connected install.
+    quiet: true
+  vars:
+    _no_mirrors: no top-level imageDigestSources (or imageContentSources) for the mirror registry;
+    _no_ca: no additionalTrustBundle with the mirror CA certificate;
+  when: ocp_cluster_agent_iso_airgapped | bool
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Verify the config pair only
+  ansible.builtin.include_tasks: verify.yml
+  when: ocp_cluster_agent_iso_verify_only | bool
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Build the ISO when its inputs changed
+  ansible.builtin.include_tasks: build.yml
+  when: not (ocp_cluster_agent_iso_verify_only | bool)
+  tags: [ocp_cluster_agent_iso, iso]
+
+- name: Publish the ISO for httpd
+  ansible.builtin.include_tasks: publish.yml
+  when:
+    - not (ocp_cluster_agent_iso_verify_only | bool)
+    - ocp_cluster_agent_iso_publish_enabled | bool
+  tags: [ocp_cluster_agent_iso, iso]

@@ -1,0 +1,56 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_pki_deprecated_names:
+  - pki_csr_certificate_filename
+  - pki_csr_certificate_group
+  - pki_csr_certificate_mode
+  - pki_csr_certificate_owner
+  - pki_csr_common_name
+  - pki_csr_country
+  - pki_csr_email
+  - pki_csr_filename
+  - pki_csr_generate
+  - pki_csr_locality
+  - pki_csr_org_name
+  - pki_csr_org_unit_name
+  - pki_csr_private_key
+  - pki_csr_sans
+  - pki_csr_self_sign
+  - pki_csr_staging_dir
+  - pki_key_filename
+  - pki_key_generate
+  - pki_key_group
+  - pki_key_mode
+  - pki_key_owner
+  - pki_key_size
+  - pki_key_staging_dir
+  - pki_key_type
+
+# Inputs with no default. The plays set them, or the caller passes them.
+ocp_infra_pki_csr_certificate_filename: "{{ pki_csr_certificate_filename }}"
+ocp_infra_pki_csr_certificate_group: "{{ pki_csr_certificate_group }}"
+ocp_infra_pki_csr_certificate_mode: "{{ pki_csr_certificate_mode }}"
+ocp_infra_pki_csr_certificate_owner: "{{ pki_csr_certificate_owner }}"
+ocp_infra_pki_csr_common_name: "{{ pki_csr_common_name }}"
+ocp_infra_pki_csr_country: "{{ pki_csr_country }}"
+ocp_infra_pki_csr_email: "{{ pki_csr_email }}"
+ocp_infra_pki_csr_filename: "{{ pki_csr_filename }}"
+ocp_infra_pki_csr_generate: "{{ pki_csr_generate }}"
+ocp_infra_pki_csr_locality: "{{ pki_csr_locality }}"
+ocp_infra_pki_csr_org_name: "{{ pki_csr_org_name }}"
+ocp_infra_pki_csr_org_unit_name: "{{ pki_csr_org_unit_name }}"
+ocp_infra_pki_csr_private_key: "{{ pki_csr_private_key }}"
+ocp_infra_pki_csr_sans: "{{ pki_csr_sans }}"
+ocp_infra_pki_csr_self_sign: "{{ pki_csr_self_sign }}"
+ocp_infra_pki_csr_staging_dir: "{{ pki_csr_staging_dir }}"
+ocp_infra_pki_key_filename: "{{ pki_key_filename }}"
+ocp_infra_pki_key_generate: "{{ pki_key_generate }}"
+ocp_infra_pki_key_group: "{{ pki_key_group }}"
+ocp_infra_pki_key_mode: "{{ pki_key_mode }}"
+ocp_infra_pki_key_owner: "{{ pki_key_owner }}"
+ocp_infra_pki_key_size: "{{ pki_key_size }}"
+ocp_infra_pki_key_staging_dir: "{{ pki_key_staging_dir }}"
+ocp_infra_pki_key_type: "{{ pki_key_type }}"

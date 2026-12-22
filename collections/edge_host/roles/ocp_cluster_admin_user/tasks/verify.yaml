@@ -1,0 +1,136 @@
+# Proves the user can sign in and holds cluster-admin. The login goes to a
+# throwaway kubeconfig, never to the installer's. The directory is removed
+# afterwards, also on failure. Skipped in check mode while changes are pending,
+# because the user does not exist yet.
+- name: Check that ocpadmin can sign in
+  when: not ansible_check_mode or (_ocp_cluster_admin_user_pending | length == 0)
+  block:
+    - name: Make a private work directory for the login
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ocpadmin-login-
+      register: _ocp_cluster_admin_user_work
+      changed_when: false
+      check_mode: false
+
+    - name: Read the API URL from the kubeconfig
+      ansible.builtin.command:
+        argv: "{{ _ocp_cluster_admin_user_oc + ['whoami', '--show-server'] }}"
+      register: _ocp_cluster_admin_user_server
+      when: ocp_cluster_admin_user_api_url | length == 0
+      changed_when: false
+      check_mode: false
+
+    - name: Read the API CA from the kubeconfig
+      ansible.builtin.command:
+        argv: >-
+          {{ _ocp_cluster_admin_user_oc
+             + ['config', 'view', '--raw', '--minify',
+                '-o', 'jsonpath={.clusters[0].cluster.certificate-authority-data}'] }}
+      register: _ocp_cluster_admin_user_api_ca
+      when:
+        - ocp_cluster_admin_user_login_verify_tls | bool
+        - ocp_cluster_admin_user_ca_file | length == 0
+      changed_when: false
+      check_mode: false
+
+    - name: Read the default ingress CA
+      ansible.builtin.command:
+        argv: >-
+          {{ _ocp_cluster_admin_user_oc
+             + ['get', 'configmap', 'default-ingress-cert', '-n', 'openshift-config-managed',
+                '-o', 'jsonpath={.data.ca-bundle\\.crt}'] }}
+      register: _ocp_cluster_admin_user_ingress_ca
+      when:
+        - ocp_cluster_admin_user_login_verify_tls | bool
+        - ocp_cluster_admin_user_ca_file | length == 0
+      changed_when: false
+      check_mode: false
+
+    - name: Write the CA bundle for the login
+      ansible.builtin.copy:
+        content: >-
+          {{ ((_ocp_cluster_admin_user_api_ca.stdout | default('') | trim) | b64decode)
+             ~ '\n' ~ (_ocp_cluster_admin_user_ingress_ca.stdout | default('')) }}
+        dest: "{{ _ocp_cluster_admin_user_work.path }}/ca.crt"
+        mode: "0600"
+      when:
+        - ocp_cluster_admin_user_login_verify_tls | bool
+        - ocp_cluster_admin_user_ca_file | length == 0
+      changed_when: false
+      check_mode: false
+
+    - name: Settle on the API URL and the CA file for the login
+      ansible.builtin.set_fact:
+        _ocp_cluster_admin_user_api_server: >-
+          {{ ocp_cluster_admin_user_api_url
+             if ocp_cluster_admin_user_api_url | length > 0
+             else (_ocp_cluster_admin_user_server.stdout | trim) }}
+        _ocp_cluster_admin_user_ca_path: >-
+          {{ ocp_cluster_admin_user_ca_file
+             if ocp_cluster_admin_user_ca_file | length > 0
+             else _ocp_cluster_admin_user_work.path ~ '/ca.crt' }}
+
+    # The password goes to oc on stdin, never on the command line.
+    - name: Sign in as the new user
+      ansible.builtin.command:
+        argv: >-
+          {{ _ocp_cluster_admin_user_oc
+             + ['login', _ocp_cluster_admin_user_api_server, '-u', ocp_cluster_admin_user_name,
+                '--kubeconfig', _ocp_cluster_admin_user_work.path ~ '/kubeconfig']
+             + (['--certificate-authority', _ocp_cluster_admin_user_ca_path]
+                if ocp_cluster_admin_user_login_verify_tls | bool else ['--insecure-skip-tls-verify=true']) }}
+        stdin: "{{ _ocp_cluster_admin_user_password }}"
+      environment:
+        KUBECONFIG: "{{ _ocp_cluster_admin_user_work.path }}/kubeconfig"
+      register: _ocp_cluster_admin_user_login
+      until: _ocp_cluster_admin_user_login.rc == 0
+      retries: "{{ ocp_cluster_admin_user_login_retries | int }}"
+      delay: "{{ ocp_cluster_admin_user_login_delay | int }}"
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require a working ocpadmin login
+      ansible.builtin.assert:
+        that:
+          - _ocp_cluster_admin_user_login.rc == 0
+        fail_msg: >-
+          oc login as {{ ocp_cluster_admin_user_name }} failed after
+          {{ (ocp_cluster_admin_user_login_retries | int) + 1 }} tries
+          {{ ocp_cluster_admin_user_login_delay }} seconds apart. Last error:
+          {{ _ocp_cluster_admin_user_login.stderr | default('') | trim | truncate(300) }}
+          Check oc get clusteroperator authentication, the oauth-openshift pods in
+          openshift-authentication, and the CA bundle (ocp_cluster_admin_user_ca_file,
+          or ocp_cluster_admin_user_login_verify_tls false to skip TLS verification).
+
+    - name: Ask the cluster whether the new user is cluster-admin
+      ansible.builtin.command:
+        argv: >-
+          {{ _ocp_cluster_admin_user_oc
+             + ['auth', 'can-i', '*', '*', '--kubeconfig', _ocp_cluster_admin_user_work.path ~ '/kubeconfig'] }}
+      environment:
+        KUBECONFIG: "{{ _ocp_cluster_admin_user_work.path }}/kubeconfig"
+      register: _ocp_cluster_admin_user_can_i
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: Require cluster-admin for the new user
+      ansible.builtin.assert:
+        that:
+          - _ocp_cluster_admin_user_can_i.stdout | trim == 'yes'
+        fail_msg: >-
+          {{ ocp_cluster_admin_user_name }} signed in but oc auth can-i '*' '*'
+          answered {{ _ocp_cluster_admin_user_can_i.stdout | default('') | trim }}
+          {{ _ocp_cluster_admin_user_can_i.stderr | default('') | trim | truncate(200) }}
+          Check the cluster role binding {{ ocp_cluster_admin_user_clusterrolebinding_name }}.
+  always:
+    - name: Remove the login work directory
+      ansible.builtin.file:
+        path: "{{ _ocp_cluster_admin_user_work.path }}"
+        state: absent
+      when: _ocp_cluster_admin_user_work.path is defined
+      changed_when: false
+      check_mode: false

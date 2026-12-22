@@ -1,0 +1,58 @@
+- name: Locate the cluster resource files from mirrored image set
+  ansible.builtin.find:
+    paths: "{{ ocp_cluster_post_install_ocp_imageset_resources_dir }}"
+    file_type: file
+    excludes:
+      - 'updateService.yaml'
+  register: custom_resources
+
+- name: Apply cluster resources from mirrored image set
+  kubernetes.core.k8s:
+    validate_certs: false
+    kubeconfig: "{{ ocp_cluster_post_install_kubeconfig_filename }}"
+    src: "{{ item.path }}"
+    state: present
+  loop: "{{ custom_resources.files }}"
+
+- name: Disable online operator sources
+  kubernetes.core.k8s:
+    validate_certs: false
+    kubeconfig: "{{ ocp_cluster_post_install_kubeconfig_filename }}"
+    state: present
+    api_version: config.openshift.io/v1
+    kind: OperatorHub
+    definition:
+      metadata:
+        name: cluster
+      spec:
+        sources:
+          - disabled: true
+            name: certified-operators
+          - disabled: true
+            name: redhat-marketplace
+          - disabled: true
+            name: community-operators
+          - disabled: true
+            name: redhat-operators
+          - disabled: false
+            name: cs-redhat-operator-index
+
+- name: Wait 2 Minutes for Package Manifests to be Generated
+  ansible.builtin.pause:
+    minutes: 2
+
+- name: Update CatalogSource Poll Interval
+  kubernetes.core.k8s:
+    validate_certs: false
+    kubeconfig: "{{ ocp_cluster_post_install_kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1alpha1
+    state: patched
+    kind: CatalogSource
+    name: "{{ item.name }}"
+    namespace: "{{ item.namespace }}"
+    definition:
+      spec:
+        updateStrategy:
+          registryPoll:
+            interval: "{{ item.poll_interval }}"
+  loop: "{{ ocp_cluster_post_install_catalog_sources }}"

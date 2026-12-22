@@ -1,0 +1,7 @@
+- name: Fetch the GPG Key
+  ansible.builtin.get_url:
+    url: "{{ ocp_infra_yum_gpg_key_url }}"
+    dest: "{{ ocp_infra_yum_sync_staging_dir }}/{{ ocp_infra_yum_sync_repo_id }}"
+    owner: root
+    group: root
+    mode: "0644"

@@ -1,0 +1,19 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_imageset_central_mirror_registry_fqdn: "{{ central_mirror_registry_fqdn | default('central.example.internal') }}"
+ocp_imageset_central_quay_mirror_push_secret: >-
+  {{ central_quay_mirror_push_secret | default('REPLACE_WITH_BASE64_BASIC_AUTH') }}
+
+ocp_imageset_central_ocp_config_staging_root_dir: >-
+  {{ central_ocp_config_staging_root_dir | default('/var/ocp-config/ocp/dev/baremetal') }}
+ocp_imageset_central_oc_binary_stage_dir: "{{ central_oc_binary_stage_dir | default('/opt/oc') }}"
+
+# The pre-prefix names the aliases above read. tasks/deprecated-names.yaml
+# reports which of them are set. Exact names, because some prefixes are
+# shared with variables of other roles.
+_ocp_imageset_central_deprecated_names:
+  - central_mirror_registry_fqdn
+  - central_oc_binary_stage_dir
+  - central_ocp_config_staging_root_dir
+  - central_quay_mirror_push_secret

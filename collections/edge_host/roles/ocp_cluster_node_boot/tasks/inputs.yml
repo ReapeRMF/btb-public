@@ -1,0 +1,32 @@
+---
+# Shared by boot and eject. The credential check is a set_fact with
+# no_log that keeps one boolean. The assert itself is not no_log, so its
+# message shows (with no_log it would be "censored"). It never prints a
+# value.
+- name: Check the shared iLO account is set
+  ansible.builtin.set_fact:
+    _ocp_cluster_node_boot_has_account: >-
+      {{ (ocp_cluster_node_boot_bmc_username | length > 0)
+         and (ocp_cluster_node_boot_bmc_password | length > 0) }}
+  no_log: true
+
+- name: Require the Redfish inputs
+  ansible.builtin.assert:
+    that:
+      - ocp_cluster_node_boot_iso_url | length > 0
+      - ocp_cluster_node_boot_nodes | length > 0
+      - ocp_cluster_node_boot_nodes | selectattr('name', 'undefined') | list | length == 0
+      - ocp_cluster_node_boot_nodes | selectattr('bmc_address', 'undefined') | list | length == 0
+      - ocp_cluster_node_boot_nodes | map(attribute='bmc_address') | map('string') | map('trim')
+        | select('equalto', '') | list | length == 0
+      - ocp_cluster_node_boot_nodes | map(attribute='name') | unique | list | length
+        == ocp_cluster_node_boot_nodes | length
+      - _ocp_cluster_node_boot_has_account | bool
+    fail_msg: >-
+      redfish_virtual_media needs ocp_cluster_node_boot_iso_url (also for
+      eject, so only the agent ISO is ever ejected),
+      ocp_cluster_node_boot_nodes (each with a unique name and a non-empty
+      bmc_address), and the shared iLO account: a non-empty
+      ocp_cluster_node_boot_bmc_username and its password variable, kept in
+      the vault (README "Credentials").
+    quiet: true

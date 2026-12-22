@@ -1,0 +1,109 @@
+---
+# Galaxy download rewrites requirements.yml with the one collection it
+# just fetched. collection_requirements.yml writes the full list after
+# this loop. An archive that is already on the stage is not downloaded
+# again. Dependencies are named in host_collections, so this does not
+# pull them a second time.
+#
+# Names that are not in host_collections are removed first. Otherwise a
+# reused stage keeps older versions (for example
+# community-general-9.5.13.tar.gz next to 8.3.0) and the kickstart
+# install loop installs them too. The prune is changed only when
+# something is removed, and it supports --check. find uses
+# file_type: any so a symlink or directory named *.tar.gz, which the
+# kickstart glob would also see, is removed (a directory is deleted
+# with its contents). The symlink target is not followed.
+
+- name: Name the collection tarballs host_collections pins
+  ansible.builtin.set_fact:
+    btb_pinned_collection_tarballs: "{{ _pinned.splitlines() }}"
+  vars:
+    _pinned: |-
+      {% for item in host_collections %}
+      {{ item.namespace }}-{{ item.name }}-{{ item.version }}.tar.gz
+      {% endfor %}
+
+- name: Find collection tarballs already on the stage
+  ansible.builtin.find:
+    paths: "{{ drive_stage }}/html/pub/ansible/collections"
+    patterns: "*.tar.gz"
+    file_type: any
+  register: btb_staged_collections
+
+- name: Remove collection tarballs that are not in host_collections
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ btb_staged_collections.files }}"
+  when: item.path | basename not in btb_pinned_collection_tarballs
+  loop_control:
+    label: "{{ item.path | basename }}"
+
+- name: Download host Ansible collections that are not already staged
+  ansible.builtin.command:
+    argv:
+      - ansible-galaxy
+      - collection
+      - download
+      - "{{ item.namespace }}.{{ item.name }}:{{ item.version }}"
+      - --no-deps
+      - -p
+      - "{{ drive_stage }}/html/pub/ansible/collections"
+  loop: "{{ host_collections }}"
+  when: >-
+    not (
+      drive_stage ~ '/html/pub/ansible/collections/'
+      ~ item.namespace ~ '-' ~ item.name ~ '-' ~ item.version ~ '.tar.gz'
+    ) is file
+  loop_control:
+    label: "{{ item.namespace }}.{{ item.name }}:{{ item.version }}"
+  register: btb_collection_download
+  changed_when: btb_collection_download.rc == 0
+
+# The kickstart installs these tarballs. ansible-galaxy collection
+# download does not check item.sha256. get_url with checksum: would
+# also work and would re-fetch a mismatch; the download tool is left
+# as-is so a file that is already present is not fetched again. The
+# check below covers both a fresh download and a file left from an
+# earlier run.
+- name: Read the sha256 of each staged collection tarball
+  ansible.builtin.stat:
+    path: >-
+      {{ drive_stage }}/html/pub/ansible/collections/{{ item.namespace }}-{{ item.name }}-{{ item.version }}.tar.gz
+    checksum_algorithm: sha256
+  loop: "{{ host_collections }}"
+  loop_control:
+    label: "{{ item.namespace }}.{{ item.name }}:{{ item.version }}"
+  register: btb_collection_stat
+
+- name: Require every staged collection tarball to match its pinned sha256
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists | default(false)
+      - (item.stat.checksum | default('')) == item.item.sha256
+    fail_msg: "{{ _fail_msg }}"
+  vars:
+    _name: "{{ item.item.namespace }}-{{ item.item.name }}-{{ item.item.version }}.tar.gz"
+    _tarball: "{{ drive_stage }}/html/pub/ansible/collections/{{ _name }}"
+    # stat does not follow links, so a symlink or directory with the
+    # pinned name has no checksum. Say what is there instead of
+    # "missing".
+    _kind: >-
+      {{ 'missing' if not item.stat.exists
+         else 'a symlink' if item.stat.islnk | default(false)
+         else 'a directory' if item.stat.isdir | default(false)
+         else 'a file' }}
+    _fail_msg: >-
+      {{ item.item.namespace }}.{{ item.item.name }} {{ item.item.version }}
+      at {{ _tarball }} is {{ _kind }};
+      sha256 is {{ item.stat.checksum | default('none') }},
+      not the pin {{ item.item.sha256 | default('unset') }}.
+      If the entry is present (a symlink or directory is never accepted),
+      delete it and rerun. If it is missing, the download failed.
+  loop: "{{ btb_collection_stat.results }}"
+  when: item.stat.exists or not ansible_check_mode
+  loop_control:
+    label: "{{ item.item.namespace }}.{{ item.item.name }}:{{ item.item.version }}"
+
+- name: Record every downloaded collection for the offline install
+  ansible.builtin.include_tasks: collection_requirements.yml

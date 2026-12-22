@@ -1,0 +1,10 @@
+- name: Create Semaphore admin account
+  ansible.builtin.command: 'semaphore user add --config "{{ ocp_infra_semaphore_config_file_dir }}/{{ ocp_infra_semaphore_config_file_name }}" --login "{{ ocp_infra_semaphore_admin_user_name }}" --name "Administrator" --email "{{ ocp_infra_semaphore_admin_user_email }}" --password "{{ ocp_infra_semaphore_admin_user_password }}" --admin'  # yamllint disable-line rule:line-length
+  register: semaphore_create_admin_user_output
+  no_log: true
+  # Ignore failures if the user already exists
+  failed_when:
+    - semaphore_create_admin_user_output.rc != 0
+    - "'Duplicate entry' not in semaphore_create_admin_user_output.stderr"
+  changed_when:
+    - semaphore_create_admin_user_output.rc == 0

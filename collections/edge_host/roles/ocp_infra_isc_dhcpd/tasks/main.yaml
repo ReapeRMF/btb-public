@@ -1,0 +1,11 @@
+- name: Install ISC dhcpd
+  ansible.builtin.import_tasks: install-isc-dhcpd.yaml
+  tags:
+    - DHCP
+    - dhcp
+
+- name: Configure ISC dhcpd
+  ansible.builtin.import_tasks: configure-isc-dhcpd.yaml
+  tags:
+    - DHCP
+    - dhcp

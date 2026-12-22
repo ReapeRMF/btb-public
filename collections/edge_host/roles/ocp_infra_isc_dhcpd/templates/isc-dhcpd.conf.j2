@@ -1,0 +1,52 @@
+allow booting;
+allow bootp;
+ddns-update-style none;
+ignore-client-updates;
+
+option architecture-type code 93 = unsigned integer 16;
+{% if isc_dhcpd_vlan_id is defined and isc_dhcpd_vlan_id %}
+option vlan-id code 132 = unsigned integer 16;
+{% endif %}
+
+deny declines;
+subnet {{ isc_dhcpd_subnet }} netmask {{ isc_dhcpd_netmask }} {
+
+ range {{ isc_dhcpd_start_ip }} {{ isc_dhcpd_end_ip }};
+ option routers {{ isc_dhcpd_network_gateway }};
+ option subnet-mask {{ isc_dhcpd_netmask }};
+
+ option nis-domain "{{ isc_dhcpd_domain_name }}";
+ option domain-name "{{ isc_dhcpd_domain_name }}";
+ option domain-name-servers {{ isc_dhcpd_dns1 }};
+ option domain-search "{{ isc_dhcpd_domain_name }}";
+ option ntp-servers {{ isc_dhcpd_ntp }};
+{% if isc_dhcpd_vlan_id is defined and isc_dhcpd_vlan_id %}
+ option vlan-id {{ isc_dhcpd_vlan_id }};
+{% endif %}
+
+ option time-offset 0000; #GMT
+
+ class "pxeclients" {
+	match if substring (option vendor-class-identifier, 0, 9) = "PXEClient";
+	next-server {{ isc_dhcpd_pxe_next_server }};
+	# Secure Boot must be off. iPXE is unsigned and there is no shim.
+	if exists user-class and option user-class = "iPXE" {
+		filename "{{ isc_dhcpd_ipxe_boot_url }}";
+	} elsif option architecture-type = 00:07 or option architecture-type = 00:09 {
+		filename "ipxe.efi";
+	} else {
+		filename "ipxe.pxe";
+	}
+ }
+
+ default-lease-time 21600;
+ max-lease-time 43200;
+
+{% for host in isc_dhcpd_hosts %}
+ host {{ host.fqdn }} {
+	hardware ethernet {{ host.mac }};
+	fixed-address {{ host.ipv4_ip }};
+	option host-name "{{ host.fqdn }}";
+ }
+{% endfor %}
+}

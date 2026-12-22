@@ -1,0 +1,240 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_imageset_quay_domain_name: "{{ quay_domain_name | default('example.internal') }}"
+ocp_imageset_quay_server_fqdn: "{{ quay_server_fqdn | default('quay.' ~ ocp_imageset_quay_domain_name) }}"
+ocp_imageset_quay_podman_authfile: "{{ quay_podman_authfile | default('/root/.docker/config.json') }}"
+
+# Empty keeps rootful podman and the container uids as host ACL ids.
+# The edge play runs on the host and calls /usr/bin/podman.
+ocp_imageset_quay_runtime_user: "{{ quay_runtime_user | default('') }}"
+ocp_imageset_quay_runtime_uid: "{{ quay_runtime_uid | default('296') }}"
+ocp_imageset_quay_runtime_home: "{{ quay_runtime_home | default('/var/lib/edge-quay') }}"
+ocp_imageset_quay_podman_executable: "{{ quay_podman_executable | default('podman') }}"
+# Container uid of the Quay image. Rootless mode rewrites this to the
+# host id in that account's subordinate range before the ACL is applied.
+ocp_imageset_quay_app_acl_user: "{{ quay_app_acl_user | default('1001') }}"
+
+ocp_imageset_quay_db_container_name: "{{ quay_db_container_name | default('postgresql-quay') }}"
+ocp_imageset_quay_db_container_image: >-
+  {{ quay_db_container_image | default('registry.redhat.io/rhel8/postgresql-13') }}
+ocp_imageset_quay_db_container_local_image: "{{ quay_db_container_local_image | default(false) }}"
+ocp_imageset_quay_redis_container_name: "{{ quay_redis_container_name | default('redis-quay') }}"
+ocp_imageset_quay_redis_container_image: >-
+  {{ quay_redis_container_image | default('registry.redhat.io/rhel8/redis-6:1-110') }}
+ocp_imageset_quay_redis_container_local_image: "{{ quay_redis_container_local_image | default(false) }}"
+ocp_imageset_quay_container_name: "{{ quay_container_name | default('quay') }}"
+ocp_imageset_quay_container_image: >-
+  {{ quay_container_image | default('registry.redhat.io/quay/quay-rhel8:v3.15.2') }}
+ocp_imageset_quay_container_local_image: "{{ quay_container_local_image | default(false) }}"
+# PostgreSQL and Redis join Quay on this DNS network. Their ports stay
+# inside it. Quay still publishes 80 and 443. The Airgap UI database is
+# the other container, ocp-metal-ui-db, on 127.0.0.1:5433.
+ocp_imageset_quay_network_name: "{{ quay_network_name | default('quay-net') }}"
+
+ocp_imageset_quay_local_dir: "{{ quay_local_dir | default('/var/quay') }}"
+ocp_imageset_quay_local_db_dir: "{{ quay_local_db_dir | default(ocp_imageset_quay_local_dir ~ '/postgres-quay') }}"
+ocp_imageset_quay_local_config_dir: "{{ quay_local_config_dir | default(ocp_imageset_quay_local_dir ~ '/config') }}"
+ocp_imageset_quay_local_storage_dir: >-
+  {{ quay_local_storage_dir | default(ocp_imageset_quay_local_dir ~ '/storage') }}
+ocp_imageset_quay_redis_data_dir: >-
+  {{ quay_redis_data_dir | default(ocp_imageset_quay_local_dir ~ '/redis-quay/data') }}
+
+# Host directories are the persistent volumes for these containers.
+# acl_permissions "-wx" is the Quay procedure: write and execute for the
+# container uid, without a read bit on the directory ACL.
+# Hummingbird PostgreSQL mounts this directory as PGDATA and runs as uid
+# 999. initdb requires the directory to be owned by that uid, mode 0700.
+# A named ACL on a root-owned directory is not the owner, so initdb's
+# chmod fails and the container exits. install-quay.yaml sets the owner
+# and skips the ACL for that image. An rwx ACL was already tried.
+# selinux ":Z" is applied by the volume mount when the container starts.
+# rhel8/redis-6 runs as uid 1001. Its data directory is /var/lib/redis/data.
+# The password is passed as REDIS_PASSWORD. The image entrypoint stays
+# container-entrypoint run-redis.
+# Red Hat postgresql-15 reads POSTGRESQL_* and stores data at
+# /var/lib/pgsql/data as uid 26. Hummingbird PostgreSQL 18 reads
+# POSTGRES_* and stores data at /var/lib/postgresql/data as uid 999.
+# The edge install loads the Hummingbird archive. These defaults keep
+# the Red Hat contract. install-quay.yaml switches them when the image
+# name is hi/postgresql.
+ocp_imageset_quay_db_volume_path: "{{ quay_db_volume_path | default('/var/lib/pgsql/data') }}"
+ocp_imageset_quay_db_acl_user: "{{ quay_db_acl_user | default('26') }}"
+ocp_imageset_quay_db_acl_permissions: "{{ quay_db_acl_permissions | default('-wx') }}"
+# Red Hat postgresql-15 stays root-owned and uses the ACL above.
+# Hummingbird overrides these so PGDATA is owned by uid 999, mode 0700.
+ocp_imageset_quay_db_dir_owner: "{{ quay_db_dir_owner | default('root') }}"
+ocp_imageset_quay_db_dir_group: "{{ quay_db_dir_group | default('root') }}"
+ocp_imageset_quay_db_dir_mode: "{{ quay_db_dir_mode | default('0755') }}"
+ocp_imageset_quay_db_psql_user: "{{ quay_db_psql_user | default('postgres') }}"
+ocp_imageset_quay_db_env: "{{ quay_db_env | default(_ocp_imageset_quay_db_env) }}"
+_ocp_imageset_quay_db_env:
+  POSTGRESQL_USER: "{{ ocp_imageset_quay_db_username }}"
+  POSTGRESQL_PASSWORD: "{{ ocp_imageset_quay_db_password }}"
+  POSTGRESQL_DATABASE: "{{ ocp_imageset_quay_db }}"
+  POSTGRESQL_ADMIN_PASSWORD: "{{ ocp_imageset_quay_db_admin_password }}"
+# Red Hat redis-6 reads REDIS_PASSWORD and runs as uid 1001.
+# Valkey ignores that variable and runs as uid 65532. The edge install
+# loads Valkey. The command stays empty for redis-6.
+ocp_imageset_quay_redis_volume_path: "{{ quay_redis_volume_path | default('/var/lib/redis/data') }}"
+ocp_imageset_quay_redis_acl_user: "{{ quay_redis_acl_user | default('1001') }}"
+ocp_imageset_quay_redis_env: "{{ quay_redis_env | default(_ocp_imageset_quay_redis_env) }}"
+_ocp_imageset_quay_redis_env:
+  REDIS_PASSWORD: "{{ ocp_imageset_quay_redis_password }}"
+ocp_imageset_quay_etc_hosts: "{{ quay_etc_hosts | default(_ocp_imageset_quay_etc_hosts) }}"
+_ocp_imageset_quay_etc_hosts: {}
+ocp_imageset_quay_persistent_volumes: "{{ quay_persistent_volumes | default(_ocp_imageset_quay_persistent_volumes) }}"
+_ocp_imageset_quay_persistent_volumes:
+  - container: "{{ ocp_imageset_quay_db_container_name }}"
+    host_path: "{{ ocp_imageset_quay_local_db_dir }}"
+    mount: "{{ ocp_imageset_quay_local_db_dir }}:{{ ocp_imageset_quay_db_volume_path }}:Z"
+    mode: "{{ ocp_imageset_quay_db_dir_mode }}"
+    dir_owner: "{{ ocp_imageset_quay_db_dir_owner }}"
+    dir_group: "{{ ocp_imageset_quay_db_dir_group }}"
+    acl_user: "{{ ocp_imageset_quay_db_acl_user }}"
+    acl_permissions: "{{ ocp_imageset_quay_db_acl_permissions }}"
+    selinux: ":Z"
+    image_uid: "{{ ocp_imageset_quay_db_acl_user }}"
+    image_volume: "{{ ocp_imageset_quay_db_volume_path }}"
+  - container: "{{ ocp_imageset_quay_container_name }}"
+    host_path: "{{ ocp_imageset_quay_local_config_dir }}"
+    mount: "{{ ocp_imageset_quay_local_config_dir }}:/conf/stack:Z"
+    mode: "0755"
+    acl_user: ""
+    acl_permissions: ""
+    selinux: ":Z"
+    image_uid: "1001"
+    image_volume: /conf/stack
+  - container: "{{ ocp_imageset_quay_container_name }}"
+    host_path: "{{ ocp_imageset_quay_local_storage_dir }}"
+    mount: "{{ ocp_imageset_quay_local_storage_dir }}:/datastorage:Z"
+    mode: "0777"
+    acl_user: "{{ ocp_imageset_quay_app_acl_user }}"
+    acl_permissions: "-wx"
+    selinux: ":Z"
+    image_uid: "{{ ocp_imageset_quay_app_acl_user }}"
+    image_volume: /datastorage
+  - container: "{{ ocp_imageset_quay_redis_container_name }}"
+    host_path: "{{ ocp_imageset_quay_redis_data_dir }}"
+    mount: "{{ ocp_imageset_quay_redis_data_dir }}:{{ ocp_imageset_quay_redis_volume_path }}:Z"
+    mode: "0755"
+    acl_user: "{{ ocp_imageset_quay_redis_acl_user }}"
+    acl_permissions: "-wx"
+    selinux: ":Z"
+    image_uid: "{{ ocp_imageset_quay_redis_acl_user }}"
+    image_volume: "{{ ocp_imageset_quay_redis_volume_path }}"
+
+ocp_imageset_quay_preferred_url_scheme: "{{ quay_preferred_url_scheme | default('http') }}"
+ocp_imageset_quay_http_port: "{{ quay_http_port | default(80) }}"
+ocp_imageset_quay_https_port: "{{ quay_https_port | default(443) }}"
+
+# Host network. The genesis address is genesisIp in group_vars/ocp.yml.
+# Private container networks are for OpenShift.
+ocp_imageset_quay_listen_dir: "{{ quay_listen_dir | default(ocp_imageset_quay_local_dir ~ '/listen') }}"
+ocp_imageset_quay_listen_mounts: "{{ quay_listen_mounts | default(_ocp_imageset_quay_listen_mounts) }}"
+_ocp_imageset_quay_listen_mounts:
+  - "{{ ocp_imageset_quay_listen_dir }}/nginx.conf.jnj:/quay-registry/conf/nginx/nginx.conf.jnj:ro,Z"
+  - "{{ ocp_imageset_quay_listen_dir }}/hosted-http-base.conf.jnj:\
+    /quay-registry/conf/nginx/hosted-http-base.conf.jnj:ro,Z"
+
+ocp_imageset_quay_validate_cert: "{{ quay_validate_cert | default(false) }}"
+
+_ocp_imageset_quay_admin_password: "{{ _quay_admin_password | default('') }}"
+ocp_imageset_quay_users: "{{ quay_users | default(_ocp_imageset_quay_users) }}"
+_ocp_imageset_quay_users:
+  - username: quayadmin
+    password: "{{ _ocp_imageset_quay_admin_password }}"
+    email: "quayadmin@localhost.localdomain"
+    type: human
+  - username: mirror_pull
+    password: "{{ _ocp_imageset_quay_admin_password }}"
+    email: "mirror_pull@localhost.localdomain"
+    type: human
+  - username: mirror_push
+    password: "{{ _ocp_imageset_quay_admin_password }}"
+    email: "mirror_push@localhost.localdomain"
+    type: human
+
+ocp_imageset_quay_db: "{{ quay_db | default('quay') }}"
+ocp_imageset_quay_db_username: "{{ quay_db_username | default('quay') }}"
+
+_ocp_imageset_quay_db_password: "{{ _quay_db_password | default('') }}"
+_ocp_imageset_quay_db_admin_password: "{{ _quay_db_admin_password | default('') }}"
+_ocp_imageset_quay_redis_password: "{{ _quay_redis_password | default('') }}"
+ocp_imageset_quay_db_password: "{{ quay_db_password | default(_ocp_imageset_quay_db_password) }}"
+
+ocp_imageset_quay_db_admin_password: "{{ quay_db_admin_password | default(_ocp_imageset_quay_db_admin_password) }}"
+
+ocp_imageset_quay_redis_password: "{{ quay_redis_password | default(_ocp_imageset_quay_redis_password) }}"
+
+_ocp_imageset_quay_robot_token_vault: "{{ _quay_robot_token_vault | default('/etc/quay/mirror-robot-tokens.yml') }}"
+_ocp_imageset_quay_robot_org: "{{ _quay_robot_org | default('ocp') }}"
+
+# Inputs with no default in the role. The play sets them. An empty TLS path
+# skips the copy.
+ocp_imageset_quay_orgs: "{{ quay_orgs }}"
+ocp_imageset_quay_tls_certificate_source_file: "{{ quay_tls_certificate_source_file | default('') }}"
+ocp_imageset_quay_ca_tls_certificate_source_file: >-
+  {{ quay_ca_tls_certificate_source_file | default('') }}
+
+# The pre-prefix names the aliases above read. tasks/deprecated-names.yaml
+# reports which of them are set. Exact names, because some prefixes are
+# shared with variables of other roles.
+_ocp_imageset_quay_deprecated_names:
+  - _quay_admin_password
+  - _quay_db_admin_password
+  - _quay_db_password
+  - _quay_redis_password
+  - _quay_robot_org
+  - _quay_robot_token_vault
+  - quay_app_acl_user
+  - quay_ca_tls_certificate_source_file
+  - quay_container_image
+  - quay_container_local_image
+  - quay_container_name
+  - quay_db
+  - quay_db_acl_permissions
+  - quay_db_acl_user
+  - quay_db_admin_password
+  - quay_db_container_image
+  - quay_db_container_local_image
+  - quay_db_container_name
+  - quay_db_dir_group
+  - quay_db_dir_mode
+  - quay_db_dir_owner
+  - quay_db_env
+  - quay_db_password
+  - quay_db_psql_user
+  - quay_db_username
+  - quay_db_volume_path
+  - quay_domain_name
+  - quay_etc_hosts
+  - quay_http_port
+  - quay_https_port
+  - quay_listen_dir
+  - quay_listen_mounts
+  - quay_local_config_dir
+  - quay_local_db_dir
+  - quay_local_dir
+  - quay_local_storage_dir
+  - quay_network_name
+  - quay_orgs
+  - quay_persistent_volumes
+  - quay_podman_authfile
+  - quay_podman_executable
+  - quay_preferred_url_scheme
+  - quay_redis_acl_user
+  - quay_redis_container_image
+  - quay_redis_container_local_image
+  - quay_redis_container_name
+  - quay_redis_data_dir
+  - quay_redis_env
+  - quay_redis_password
+  - quay_redis_volume_path
+  - quay_runtime_home
+  - quay_runtime_uid
+  - quay_runtime_user
+  - quay_server_fqdn
+  - quay_tls_certificate_source_file
+  - quay_users
+  - quay_validate_cert

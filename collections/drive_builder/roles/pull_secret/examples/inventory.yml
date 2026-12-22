@@ -1,0 +1,17 @@
+---
+all:
+  children:
+    ocp:
+      children:
+        control:
+          hosts:
+            localhost:
+              ansible_connection: local
+        worker:
+          hosts:
+            localhost:
+              ansible_connection: local
+        storage:
+          hosts:
+            localhost:
+              ansible_connection: local

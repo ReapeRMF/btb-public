@@ -1,0 +1,117 @@
+- name: Select the UEFI iPXE build
+  ansible.builtin.include_tasks: select-efi-build.yaml
+
+- name: Require the iPXE pins and the payload directory
+  ansible.builtin.assert:
+    that:
+      - ipxe_pxe_sha256 | default('', true) is match('^[0-9a-fA-F]{64}$')
+      - ipxe_efi_selected_sha256 | default('', true) is match('^[0-9a-fA-F]{64}$')
+      - ipxe_efi_selected_member | default('', true) | length > 0
+      - tftp_ipxe_payload_dir | default('', true) | length > 0
+    fail_msg: >-
+      ipxe_efi_build {{ ipxe_efi_build | default('snponly') }} needs
+      member {{ ipxe_efi_selected_member | default('') }} and pin
+      {{ ipxe_efi_selected_sha256 | default('') }}, plus ipxe_pxe_sha256
+      and tftp_ipxe_payload_dir. The binaries were not staged.
+
+- name: Record the iPXE binaries this build stages
+  ansible.builtin.set_fact:
+    tftp_ipxe_binaries:
+      - name: ipxe.pxe
+        src: ipxe.pxe
+        sha256: "{{ ipxe_pxe_sha256 }}"
+      - name: ipxe.efi
+        src: "{{ ipxe_efi_selected_member }}"
+        sha256: "{{ ipxe_efi_selected_sha256 }}"
+
+- name: Hash the iPXE payload binaries
+  ansible.builtin.stat:
+    path: "{{ tftp_ipxe_payload_dir }}/{{ item.src }}"
+    checksum_algorithm: sha256
+    get_checksum: true
+  loop: "{{ tftp_ipxe_binaries }}"
+  loop_control:
+    label: "{{ item.src }}"
+  register: tftp_ipxe_payload
+
+- name: Refuse an iPXE binary that is missing or does not match its pin
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists | default(false)
+      - (item.stat.checksum | default('') | lower) == (item.item.sha256 | lower)
+    fail_msg: >-
+      ipxe_efi_build {{ ipxe_efi_build | default('snponly') }} checked
+      {{ item.item.src }} against pin {{ item.item.sha256 }}.
+      {{ tftp_ipxe_payload_dir }}/{{ item.item.src }} must exist and
+      match the pinned sha256 before it is staged as {{ item.item.name }}.
+  loop: "{{ tftp_ipxe_payload.results }}"
+  loop_control:
+    label: "{{ item.item.src | default('unstaged') }}"
+
+- name: Create the TFTP root and the HTTP iPXE directory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ tftp_ipxe_root }}"
+    - "{{ tftp_ipxe_http_dir }}"
+
+- name: Copy iPXE binaries into the TFTP root
+  # Check mode does not create the directory above, and copy refuses a
+  # missing destination directory. The pin check has already run.
+  when: not ansible_check_mode or tftp_ipxe_root is directory
+  ansible.builtin.copy:
+    src: "{{ tftp_ipxe_payload_dir }}/{{ item.src }}"
+    dest: "{{ tftp_ipxe_root }}/{{ item.name }}"
+    remote_src: true
+    mode: "0644"
+  loop: "{{ tftp_ipxe_binaries }}"
+  loop_control:
+    label: "{{ tftp_ipxe_root }}/{{ item.name }}"
+
+- name: Copy iPXE binaries into the HTTP directory
+  when: not ansible_check_mode or tftp_ipxe_http_dir is directory
+  ansible.builtin.copy:
+    src: "{{ tftp_ipxe_payload_dir }}/{{ item.src }}"
+    dest: "{{ tftp_ipxe_http_dir }}/{{ item.name }}"
+    remote_src: true
+    mode: "0644"
+  loop: "{{ tftp_ipxe_binaries }}"
+  loop_control:
+    label: "{{ tftp_ipxe_http_dir }}/{{ item.name }}"
+
+- name: Hash the staged iPXE binaries
+  when: not ansible_check_mode
+  vars:
+    tftp_ipxe_staged_paths:
+      - path: "{{ tftp_ipxe_root }}/ipxe.pxe"
+        sha256: "{{ ipxe_pxe_sha256 }}"
+      - path: "{{ tftp_ipxe_root }}/ipxe.efi"
+        sha256: "{{ ipxe_efi_selected_sha256 }}"
+      - path: "{{ tftp_ipxe_http_dir }}/ipxe.pxe"
+        sha256: "{{ ipxe_pxe_sha256 }}"
+      - path: "{{ tftp_ipxe_http_dir }}/ipxe.efi"
+        sha256: "{{ ipxe_efi_selected_sha256 }}"
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+    checksum_algorithm: sha256
+    get_checksum: true
+  loop: "{{ tftp_ipxe_staged_paths }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: tftp_ipxe_staged
+
+- name: Refuse a staged iPXE binary that does not match its pin
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists | default(false)
+      - (item.stat.checksum | default('') | lower) == (item.item.sha256 | lower)
+    fail_msg: >-
+      ipxe_efi_build {{ ipxe_efi_build | default('snponly') }} checked
+      {{ ipxe_efi_selected_member }} against pin {{ item.item.sha256 }}.
+      {{ item.item.path }} does not match that pin after staging.
+  loop: "{{ tftp_ipxe_staged.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.path | default('unstaged') }}"

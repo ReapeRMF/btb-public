@@ -1,0 +1,22 @@
+# Packages the scripts/tests suite imports besides ansible-core.
+# CI does not install this file yet: .github/workflows/ci.yml lists
+# pytest and PyYAML by name. The pins here are documentation until
+# that workflow installs this file or adds packaging==26.4 (and
+# pytest-timeout==2.4.0). packaging still arrives in CI only as a
+# transitive dependency of ansible-core or ansible-lint
+# (test_edge_collections.py imports it).
+#
+# conftest.py supplies the same per-test timeout when pytest-timeout is
+# absent. After the conftest exports PYTEST_TIMEOUT, adding the plugin
+# keeps the cap. Optional CI one-liner, when someone can edit ci.yml:
+# add 'pytest-timeout==2.4.0' to the pip install list next to
+# pytest==8.3.3. PYTHONUNBUFFERED=1 is not required (conftest already
+# line-buffers).
+# pytest-xdist: run in parallel with `pytest -n auto`. The suite is
+# xdist-safe (the root conftest.py gives each worker its own Ansible
+# temp dir). CI installs by name.
+pytest==8.3.3
+PyYAML==6.0.2
+packaging==26.4
+pytest-timeout==2.4.0
+pytest-xdist==3.6.1

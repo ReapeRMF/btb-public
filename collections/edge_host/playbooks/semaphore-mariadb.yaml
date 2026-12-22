@@ -1,0 +1,255 @@
+---
+- name: Install the MariaDB and Semaphore bundle
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  become: true
+  vars_files:
+    - "{{ global_vars_file }}"
+    - "{{ edge_vars_file }}"
+  pre_tasks:
+    # Optional extra hardening roles: when custom_site_role_enabled is true but
+    # roles/extra_roles is not installed, stop early with a message that says
+    # what to do. Look where Ansible looks for roles: roles/ next to the
+    # playbook (Semaphore bundle layout), the configured roles_path, and the
+    # playbook directory. Runs on the controller, where roles are loaded from.
+    - name: Look for the optional extra hardening roles
+      ansible.builtin.stat:
+        path: "{{ item }}/extra_roles"
+      loop: >-
+        {{ ([playbook_dir ~ '/roles']
+            + (lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH') | list)
+            + [playbook_dir]) | unique | list }}
+      register: _custom_site_role_check
+      delegate_to: localhost
+      become: false
+      run_once: true
+      check_mode: false
+      when: custom_site_role_enabled | default(false) | bool
+
+    - name: Require the optional extra hardening roles when custom_site_role_enabled is true
+      ansible.builtin.assert:
+        that:
+          - >-
+            _custom_site_role_check.results | default([])
+            | selectattr('stat.isdir', 'defined')
+            | selectattr('stat.isdir') | list | length > 0
+        fail_msg: >-
+          custom_site_role_enabled is true, but the optional extra hardening roles are
+          not installed under roles/extra_roles. Install them (for example from
+          the site overlay's roles/ directory, $BTB_SITE_DIR/roles/extra_roles),
+          or set custom_site_role_enabled: false.
+        success_msg: The optional extra hardening roles are installed.
+      delegate_to: localhost
+      become: false
+      run_once: true
+      when: custom_site_role_enabled | default(false) | bool
+
+  tasks:
+    # The kickstart bundle's group_vars/all.yaml does not define this
+    # flag. The role default is false. This default is the safety net
+    # for that layout only.
+    - name: Install Semaphore and MariaDB when semaphore is enabled
+      when: semaphore_enabled | default(false) | bool
+      block:
+        - name: Load the shared password
+          ansible.builtin.set_fact:
+            _edge_shared_password: "{{ lookup('ansible.builtin.pipe', '/usr/local/sbin/site-vault-id') }}"
+          no_log: true
+
+        - name: Give each role its own password input
+          ansible.builtin.set_fact:
+            _ocp_infra_mariadb_root_password: >-
+              {{ _mariadb_root_password if _mariadb_root_password is defined
+              else _edge_shared_password }}
+            _ocp_infra_semaphore_admin_password: >-
+              {{ _semaphore_admin_password if _semaphore_admin_password is defined
+              else _edge_shared_password }}
+            _ocp_infra_semaphore_mariadb_password: >-
+              {{ _semaphore_mariadb_password if _semaphore_mariadb_password is defined
+              else _edge_shared_password }}
+          no_log: true
+
+        - name: Derive the Semaphore access-key encryption secret
+          ansible.builtin.set_fact:
+            _semaphore_access_key_encryption: "{{ lookup('ansible.builtin.pipe', '/usr/local/sbin/site-vault-id | python3 /usr/local/sbin/edge_secret.py derive-access-key --salt-file /etc/semaphore/access-key.salt' + (' --check' if ansible_check_mode else '')) }}"  # yamllint disable-line rule:line-length
+          no_log: true
+
+        - name: Apply ocp_infra_mariadb role
+          ansible.builtin.include_role:
+            name: ocp_infra_mariadb
+          vars:
+            ocp_infra_mariadb_root_password: >-
+              {{ mariadb_root_password if mariadb_root_password is defined
+              else databases.mariadb.root_password }}
+          when:
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - MariaDB
+            - mariadb
+          no_log: true
+
+        - name: Apply extra_roles/mariadb prelim role
+          ansible.builtin.include_role:
+            name: extra_roles/mariadb/_prelim
+          when:
+            - custom_site_role_enabled | default(false) | bool
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - extra_roles
+            - extra_roles
+            - MariaDB
+            - mariadb
+
+        - name: Apply extra_roles/mariadb AC role
+          ansible.builtin.include_role:
+            name: extra_roles/mariadb/AC
+          when:
+            - custom_site_role_enabled | default(false) | bool
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - extra_roles
+            - extra_roles
+            - MariaDB
+            - mariadb
+
+        - name: Apply extra_roles/mariadb AU role
+          ansible.builtin.include_role:
+            name: extra_roles/mariadb/AU
+          when:
+            - custom_site_role_enabled | default(false) | bool
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - extra_roles
+            - extra_roles
+            - MariaDB
+            - mariadb
+
+        - name: Apply extra_roles/mariadb CM role
+          ansible.builtin.include_role:
+            name: extra_roles/mariadb/CM
+          when:
+            - custom_site_role_enabled | default(false) | bool
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - extra_roles
+            - extra_roles
+            - MariaDB
+            - mariadb
+
+        - name: Apply extra_roles/mariadb IA role
+          ansible.builtin.include_role:
+            name: extra_roles/mariadb/IA
+          when:
+            - custom_site_role_enabled | default(false) | bool
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - extra_roles
+            - extra_roles
+            - MariaDB
+            - mariadb
+
+        - name: Apply extra_roles/mariadb SA role
+          ansible.builtin.include_role:
+            name: extra_roles/mariadb/SA
+          when:
+            - custom_site_role_enabled | default(false) | bool
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - extra_roles
+            - extra_roles
+            - MariaDB
+            - mariadb
+
+        - name: Apply extra_roles/mariadb SC role
+          ansible.builtin.include_role:
+            name: extra_roles/mariadb/SC
+          when:
+            - custom_site_role_enabled | default(false) | bool
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - extra_roles
+            - extra_roles
+            - MariaDB
+            - mariadb
+
+        - name: Apply extra_roles/mariadb SI role
+          ansible.builtin.include_role:
+            name: extra_roles/mariadb/SI
+          when:
+            - custom_site_role_enabled | default(false) | bool
+            - databases.mariadb is defined
+            - databases.mariadb is mapping
+          tags:
+            - extra_roles
+            - extra_roles
+            - MariaDB
+            - mariadb
+
+        - name: Apply ocp_infra_semaphore role
+          ansible.builtin.include_role:
+            name: ocp_infra_semaphore
+          vars:
+            ocp_infra_semaphore_download_url: >-
+              {{ semaphore_download_url if semaphore_download_url is defined
+              else applications.semaphore.download_url }}
+            ocp_infra_semaphore_service_user_name: >-
+              {{ semaphore_service_user_name if semaphore_service_user_name is defined
+              else applications.semaphore.service_username }}
+            ocp_infra_semaphore_service_user_password: >-
+              {{ semaphore_service_user_password if semaphore_service_user_password is defined
+              else applications.semaphore.service_password }}
+            ocp_infra_semaphore_config_file_dir: >-
+              {{ semaphore_config_file_dir if semaphore_config_file_dir is defined
+              else applications.semaphore.config_dir }}
+            ocp_infra_semaphore_config_file_name: >-
+              {{ semaphore_config_file_name if semaphore_config_file_name is defined
+              else applications.semaphore.config_filename }}
+            ocp_infra_semaphore_systemd_service_name: >-
+              {{ semaphore_systemd_service_name if semaphore_systemd_service_name is defined
+              else applications.semaphore.systemd_service }}
+            ocp_infra_semaphore_port: >-
+              {{ semaphore_port if semaphore_port is defined
+              else applications.semaphore.port.number }}
+            ocp_infra_semaphore_url: >-
+              {{ semaphore_url if semaphore_url is defined
+              else applications.semaphore.url }}
+            ocp_infra_semaphore_restore_backup: >-
+              {{ semaphore_restore_backup if semaphore_restore_backup is defined
+              else applications.semaphore.restore_backup }}
+            ocp_infra_semaphore_backup_dir: >-
+              {{ semaphore_backup_dir if semaphore_backup_dir is defined
+              else applications.semaphore.backup_dir }}
+            ocp_infra_semaphore_backup_filename: >-
+              {{ semaphore_backup_filename if semaphore_backup_filename is defined
+              else applications.semaphore.backup_filename }}
+            ocp_infra_semaphore_project_name: >-
+              {{ semaphore_project_name if semaphore_project_name is defined
+              else applications.semaphore.project_name }}
+            ocp_infra_semaphore_admin_user_name: >-
+              {{ semaphore_admin_user_name if semaphore_admin_user_name is defined
+              else applications.semaphore.users.admin.username }}
+            ocp_infra_semaphore_admin_user_email: >-
+              {{ semaphore_admin_user_email if semaphore_admin_user_email is defined
+              else 'admin@localhost.localdomain' }}
+            ocp_infra_semaphore_admin_user_password: >-
+              {{ semaphore_admin_user_password if semaphore_admin_user_password is defined
+              else _ocp_infra_semaphore_admin_password }}
+            ocp_infra_semaphore_access_key_encryption: >-
+              {{ semaphore_access_key_encryption if semaphore_access_key_encryption is defined
+              else _semaphore_access_key_encryption }}
+          when:
+            - applications.semaphore is defined
+            - applications.semaphore is mapping
+          tags:
+            - Semaphore
+            - semaphore
+          no_log: true

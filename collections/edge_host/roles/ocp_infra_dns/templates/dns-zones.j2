@@ -1,0 +1,36 @@
+{% if item.comment is defined and item.comment | length > 0 %}
+; {{ item.comment }}
+{% endif %}
+$TTL {{ item.ttl }}
+@   IN  SOA {{ item.soa.primary_nameserver }} {{ item.soa.email }} (
+            {{ item.soa.serial }} ; Serial
+            {{ item.soa.refresh }}    ; Refresh
+            {{ item.soa.retry }}     ; Retry
+            {{ item.soa.expire }}    ; Expire
+            {{ item.soa.minimum }} )  ; Minimum TTL
+
+; Name Servers
+{% for ns in item.nameservers %}
+@   IN  NS  {{ ns }}
+{% endfor %}
+
+; A Records
+{% if item.records.a is defined %}
+{% for record in item.records.a %}
+{{ record.name | d('@') }}    IN  A     {{ record.value }}
+{% endfor %}
+{% endif %}
+
+; CNAME Records
+{% if item.records.cname is defined %}
+{% for record in item.records.cname %}
+{{ record.name }}    IN  CNAME {{ record.value }}
+{% endfor %}
+{% endif %}
+
+; PTR Records
+{% if item.records.ptr is defined %}
+{% for record in item.records.ptr %}
+{{ record.name }}    IN  PTR    {{ record.value }}
+{% endfor %}
+{% endif %}

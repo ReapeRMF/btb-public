@@ -1,0 +1,135 @@
+---
+# Versions for one Build the Builder run. Edit this file.
+# Any value may be a release, or the word latest.
+# OpenShift latest is the head of the channel. That release supplies
+# oc, openshift-install, and oc-mirror.
+# rhcos latest is the newest live ISO in that minor that is not newer
+# than the OpenShift release. 4.20 and later use
+# rhcos-<rhcos>-x86_64-live-iso.x86_64.iso.
+# Semaphore latest is the current GitHub release.
+# A container version of latest is the registry tag latest.
+# Fetch still pulls that reference only when manifest/image-digests.txt
+# has a digest for it. unpinned is a package the image build does not NVR-pin.
+# rhel_version latest follows the DVD filename in catalog.yml.
+#
+# These values were read from the reference-drive binaries and the
+# RHEL DVD on 2026-11-09. oc and openshift-install-fips report 4.20.36.
+# oc-mirror is the binary in that same client archive. The RHCOS file
+# is the 4.20.36 live ISO. Image labels: PostgreSQL 18.6, Valkey 9.0.6,
+# Quay 3.18.0, Clair 3.18.0. The Semaphore RPM is 2.18.12. The DVD
+# treeinfo version is 9.8. No MariaDB archive is on the drive; 10.11
+# is the image tag selected for that service.
+
+rhel_version: "9.8"
+
+openshift_releases:
+  - version: "4.20.36"
+    channel: stable-4.20
+    rhcos: "4.20.36"
+
+postgresql_version: "18.6"
+valkey_version: "9.0.6"
+quay_version: "v3.18.0"
+clair_version: "v3.18.0"
+semaphore_version: "v2.18.12"
+mariadb_version: "10.11"
+
+# Container builds. A concrete value is the pin in that image's
+# Containerfile, requirements file, or the UI lockfile.
+# latest means the build installs the current package and names no release.
+# The discovery kernel and initrd are outputs of the IPA builder.
+# stream9 selects IPA release 9-stream. stream10 would select 10-stream.
+# The Containerfile FROM lines stay literal. They are not rendered.
+
+centos_stream_version: "stream9"
+
+# BIND, DHCP, and TFTP. unpinned means the Containerfile installs the
+# current package from the digested base image. An NVR lock needs a
+# recorded reposync and is a follow-up.
+bind_version: "unpinned"
+dhcp_version: "unpinned"
+tftp_version: "unpinned"
+
+# The TFTP image does not install these. The names stay until a pin
+# cleanup drops them on purpose.
+syslinux_version: "unpinned"
+grub2_version: "unpinned"
+
+# IPA builder. The pip pins are the Containerfile ARG defaults.
+diskimage_builder_version: "3.44.0"
+ironic_python_agent_builder_version: "7.4.0"
+qemu_img_version: "unpinned"
+
+# hw-interrogator.
+python_hw_version: "3.12-slim"
+gunicorn_version: "23.0.0"
+flask_version: "3.1.2"
+grub_efi_version: "unpinned"
+mtools_version: "unpinned"
+dosfstools_version: "unpinned"
+xorriso_version: "unpinned"
+
+# Airgap UI. PatternFly covers react-core, react-icons, and react-table.
+python_ui_version: "3.13-alpine"
+react_version: "19.3.1"
+react_dom_version: "19.3.1"
+patternfly_version: "6.7.0"
+vite_version: "8.3.4"
+cryptography_version: "50.0.0"
+psycopg_version: "3.3.8"
+openssh_keygen_version: "unpinned"
+node_version: "unpinned"
+
+# Payload get_url pins for the filenames in the role defaults.
+# Builder fetch does not read these. It checks the signed sha256sum.txt
+# or the GitHub asset digest and passes that digest to get_url.
+# A payload download fails when the value it needs is missing.
+# openshift_client_sha256: openshift-client-linux-amd64-rhel9.tar.gz 4.20.36
+# openshift_install_sha256: openshift-install-rhel9-amd64.tar.gz 4.20.36
+# oc_mirror_sha256: oc-mirror.rhel9.tar.gz 4.20.36
+# rhcos_live_iso_sha256: rhcos-4.20.36-x86_64-live-iso.x86_64.iso
+# semaphore_rpm_sha256: semaphore_community_2.18.12_linux_amd64.rpm
+openshift_client_sha256: &openshift_client_sha256 "981c972ecee3fcb530e17b1b80efd444f65a2d0f613a4ff0bdbc1b48c49bd9ad"
+openshift_install_sha256: &openshift_install_sha256 "25ac681ddd349f3501275710a509974b22c186270e392ad8fac29d7122caf0d4"
+oc_mirror_sha256: &oc_mirror_sha256 "1a2750d8b6dfc19f56798154ba0112348ded91f3a3c31d84089522a81790983a"
+rhcos_live_iso_sha256: &rhcos_live_iso_sha256 "310c931447a0b3e8ac9ce58e01e2680d529c15bd94d7633b13eb926b711a1f99"
+semaphore_rpm_sha256: &semaphore_rpm_sha256 "1d65356ef980b582c3896ebacd7fe705dd8a2475b74e5595a2b46d90d841e3de"
+# iPXE binaries fetched by collections/edge_host/playbooks/seed_airgap_bundle.yml.
+# ipxe_archive_url is the v2.0.0 asset. The drive builder rebuilds that
+# URL from ipxe_version and refuses a different one. See
+# docs/adr/0002-ipxe-versioned-release-binaries.md.
+# Offline pre-stage path: ipxe_binaries/ipxeboot-<ipxe_version>.tar.gz.
+# Optional mirror: set ipxe_archive_mirror_url. Empty uses ipxe_archive_url.
+# BIOS member ipxeboot/i386/ipxe.pxe is make bin/ipxe.pxe (all drivers),
+# staged as ipxe.pxe. ipxe_efi_build (full or snponly, default snponly)
+# chooses the UEFI member staged as ipxe.efi.
+# full is ipxeboot/x86_64/ipxe.efi (iPXE's own NIC drivers).
+# snponly is ipxeboot/x86_64/snponly.efi (the firmware SNP driver).
+# ipxe_source_commit is the tag commit. It is not a download checksum.
+# deploy_airgap_bastion.yml copies the two staged names and refuses a mismatch.
+ipxe_version: "v2.0.0"
+ipxe_source_commit: "12798ec29aa8a64d8675c4378b99f5fe28447afb"
+ipxe_archive_url: "https://github.com/ipxe/ipxe/releases/download/v2.0.0/ipxeboot.tar.gz"
+ipxe_archive_sha256: &ipxe_archive_sha256 "01a526d4cc791fc30362259c609d6c506cc64a7bdff51b9a5eb788354e17eee1"
+ipxe_pxe_archive_member: "ipxeboot/i386/ipxe.pxe"
+ipxe_efi_full_member: "ipxeboot/x86_64/ipxe.efi"
+ipxe_efi_snponly_member: "ipxeboot/x86_64/snponly.efi"
+ipxe_pxe_sha256: &ipxe_pxe_sha256 "a0f144a5f7e10e567d189606c6c2320c1f43a228f9fb6148e7e52f5009fd789f"
+ipxe_efi_full_sha256: &ipxe_efi_full_sha256 "868aa34057ff416ebf2fdfb5781de035e2c540477c04039198a9f8a9c6130034"
+ipxe_efi_snponly_sha256: &ipxe_efi_snponly_sha256 "f61c2ce34e05d7d857633df2e512d547df75b6aa18b2da152a7c9af222cfe28f"
+
+# Checksums keyed by OpenShift release. The 4.20.36 entry aliases the
+# top-level keys above, so those hashes are not stored a second time.
+# A site inventory may override openshift_releases. The drive builder
+# refuses a version that has no entry here.
+openshift_pin_checksums:
+  "4.20.36":
+    openshift_client_sha256: *openshift_client_sha256
+    oc_mirror_sha256: *oc_mirror_sha256
+    openshift_install_sha256: *openshift_install_sha256
+    rhcos_live_iso_sha256: *rhcos_live_iso_sha256
+    semaphore_rpm_sha256: *semaphore_rpm_sha256
+    ipxe_archive_sha256: *ipxe_archive_sha256
+    ipxe_pxe_sha256: *ipxe_pxe_sha256
+    ipxe_efi_full_sha256: *ipxe_efi_full_sha256
+    ipxe_efi_snponly_sha256: *ipxe_efi_snponly_sha256

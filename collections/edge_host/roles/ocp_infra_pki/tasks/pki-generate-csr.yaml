@@ -1,0 +1,19 @@
+- name: Create the staging directory
+  ansible.builtin.file:
+    path: "{{ ocp_infra_pki_csr_staging_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Generate Certificate Signing Request (CSR)
+  community.crypto.openssl_csr:
+    path: "{{ ocp_infra_pki_csr_staging_dir }}/{{ ocp_infra_pki_csr_filename }}"
+    privatekey_path: "{{ ocp_infra_pki_csr_private_key }}"
+    common_name: "{{ ocp_infra_pki_csr_common_name }}"
+    country_name: "{{ ocp_infra_pki_csr_country }}"
+    locality_name: "{{ ocp_infra_pki_csr_locality }}"
+    organization_name: "{{ ocp_infra_pki_csr_org_name }}"
+    organizational_unit_name: "{{ ocp_infra_pki_csr_org_unit_name }}"
+    email_address: "{{ ocp_infra_pki_csr_email }}"
+    subject_alt_name: "{{ ocp_infra_pki_csr_sans }}"

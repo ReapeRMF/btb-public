@@ -1,0 +1,19 @@
+---
+namespace: btb
+name: drive_builder
+version: "1.0.0"
+readme: README.md
+authors:
+  - ReapeRMF
+description: >-
+  In-repo drive builder collection. Not published to Ansible Galaxy.
+  Build-time component. ./btb playbooks/<file>.yml resolves to
+  collections/drive_builder/playbooks/<file>.yml.
+tags:
+  - infrastructure
+  - linux
+repository: https://github.com/ReapeRMF/btb-public
+# The discovery ramdisk build (edge_host hw_discovery build-ipa.yml) uses
+# containers.podman. Same pin as collections/edge_host/requirements.yml.
+dependencies:
+  containers.podman: "1.20.2"

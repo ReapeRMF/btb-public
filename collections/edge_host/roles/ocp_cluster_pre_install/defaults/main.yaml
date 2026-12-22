@@ -1,0 +1,80 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+ocp_cluster_pre_install_platform: "{{ ocp_pre_install_platform | default('baremetal') }}"
+ocp_cluster_pre_install_installer_dir: >-
+  {{ ocp_pre_install_installer_dir | default('/opt/ocp/' ~ ocp_cluster_pre_install_platform ~ '/4.20.36') }}
+ocp_cluster_pre_install_install_dir: >-
+  {{ ocp_pre_install_install_dir | default(ocp_cluster_pre_install_installer_dir ~ '/install') }}
+
+ocp_cluster_pre_install_ocp_config_staging_root_dir: >-
+  {{ ocp_pre_install_ocp_config_staging_root_dir | default('/var/ocp-config/ocp/dev/baremetal') }}
+
+ocp_cluster_pre_install_site_domain_name: "{{ ocp_pre_install_site_domain_name | default('example.internal') }}"
+ocp_cluster_pre_install_site_network_address: "{{ ocp_pre_install_site_network_address | default('192.0.2') }}"
+ocp_cluster_pre_install_site_network_cidr: >-
+  {{ ocp_pre_install_site_network_cidr | default(ocp_cluster_pre_install_site_network_address ~ '.0/24') }}
+ocp_cluster_pre_install_edge_mirror_registry_fqdn: >-
+  {{ ocp_pre_install_edge_mirror_registry_fqdn | default('edge.' ~ ocp_cluster_pre_install_site_domain_name) }}
+
+ocp_cluster_pre_install_ocp_cluster_name: "{{ ocp_pre_install_ocp_cluster_name | default('ocp') }}"
+ocp_cluster_pre_install_ocp_api_vip: >-
+  {{ ocp_pre_install_ocp_api_vip | default(ocp_cluster_pre_install_site_network_address ~ '.11') }}
+ocp_cluster_pre_install_ocp_apps_vip: >-
+  {{ ocp_pre_install_ocp_apps_vip | default(ocp_cluster_pre_install_site_network_address ~ '.12') }}
+ocp_cluster_pre_install_agent_platform: "{{ ocp_pre_install_agent_platform | default('baremetal') }}"
+ocp_cluster_pre_install_ocp_api_vips: >-
+  {{ ocp_pre_install_ocp_api_vips | default([ocp_cluster_pre_install_ocp_api_vip]) }}
+ocp_cluster_pre_install_ocp_ingress_vips: >-
+  {{ ocp_pre_install_ocp_ingress_vips | default([ocp_cluster_pre_install_ocp_apps_vip]) }}
+# The templates treat an empty CA as none. ocp-install-config.yaml sets
+# this from the staging directory on the full role run.
+ocp_cluster_pre_install_ca_cert_contents: "{{ ocp_pre_install_ca_cert_contents | default('') }}"
+ocp_cluster_pre_install_rendezvous_ip: "{{ ocp_pre_install_rendezvous_ip | default('') }}"
+ocp_cluster_pre_install_ntp_sources: "{{ ocp_pre_install_ntp_sources | default([]) }}"
+# | string keeps a JSON pull secret a string. Without it Ansible turns
+# '{"auths":...}' into a dict and the template prints a Python repr.
+ocp_cluster_pre_install_pull_secret_contents: >-
+  {{ ocp_pre_install_pull_secret_contents | default(_ocp_cluster_pre_install_pull_secret_contents) | string }}
+# yamllint disable-line rule:line-length
+_ocp_cluster_pre_install_pull_secret_contents: ' { "auths": { "{{ ocp_cluster_pre_install_edge_mirror_registry_fqdn }}": { "auth": "REPLACE_WITH_BASE64_BASIC_AUTH" }}}'
+
+ocp_cluster_pre_install_ocp_nodes: "{{ ocp_pre_install_ocp_nodes | default(_ocp_cluster_pre_install_ocp_nodes) }}"
+# The pre-prefix default named ocp_preinstall_site_network_address, which
+# nothing defined. These now follow the site network address.
+_ocp_cluster_pre_install_ocp_nodes:
+  - name: control1
+    hostname: control1
+    role: master
+    rendezvous: true
+    nic_mac: "52:54:00:00:01:01"
+    nic_ip: "{{ ocp_cluster_pre_install_site_network_address }}.249"
+  - name: control2
+    hostname: control2
+    role: master
+    nic_mac: "52:54:00:00:01:02"
+    nic_ip: "{{ ocp_cluster_pre_install_site_network_address }}.248"
+  - name: control3
+    hostname: control3
+    role: master
+    nic_mac: "52:54:00:00:01:03"
+    nic_ip: "{{ ocp_cluster_pre_install_site_network_address }}.247"
+
+ocp_cluster_pre_install_ocp_worker_replica_count: "{{ ocp_pre_install_ocp_worker_replica_count | default(0) }}"
+ocp_cluster_pre_install_ocp_master_replica_count: "{{ ocp_pre_install_ocp_master_replica_count | default(3) }}"
+
+# Inputs the plays or the render playbook pass, with no default (same as
+# before the rename). The old names still work.
+ocp_cluster_pre_install_agent_iso_stage_dir: "{{ ocp_pre_install_agent_iso_stage_dir }}"
+ocp_cluster_pre_install_agent_iso_filename: "{{ ocp_pre_install_agent_iso_filename }}"
+ocp_cluster_pre_install_ssh_key_contents: "{{ ocp_pre_install_ssh_key_contents }}"
+ocp_cluster_pre_install_vsphere_rhcos_image_filename: "{{ ocp_pre_install_vsphere_rhcos_image_filename }}"
+ocp_cluster_pre_install_vsphere_fqdn: "{{ ocp_pre_install_vsphere_fqdn }}"
+ocp_cluster_pre_install_vsphere_port_number: "{{ ocp_pre_install_vsphere_port_number }}"
+ocp_cluster_pre_install_vsphere_compute_cluster: "{{ ocp_pre_install_vsphere_compute_cluster }}"
+ocp_cluster_pre_install_vsphere_datacenter_name: "{{ ocp_pre_install_vsphere_datacenter_name }}"
+ocp_cluster_pre_install_vsphere_datastore_name: "{{ ocp_pre_install_vsphere_datastore_name }}"
+ocp_cluster_pre_install_vsphere_vm_network_name: "{{ ocp_pre_install_vsphere_vm_network_name }}"
+ocp_cluster_pre_install_vsphere_resource_pool: "{{ ocp_pre_install_vsphere_resource_pool }}"
+ocp_cluster_pre_install_vsphere_username: "{{ ocp_pre_install_vsphere_username }}"
+ocp_cluster_pre_install_vsphere_password: "{{ ocp_pre_install_vsphere_password }}"

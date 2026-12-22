@@ -1,0 +1,12 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_mariadb_deprecated_names:
+  - _mariadb_root_password
+  - mariadb_root_password
+
+# The play sets _ocp_infra_mariadb_root_password. This role does not read a play variable.
+_ocp_infra_mariadb_root_password: "{{ _mariadb_root_password | default('') }}"
+ocp_infra_mariadb_root_password: "{{ mariadb_root_password | default(_ocp_infra_mariadb_root_password) }}"

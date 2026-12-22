@@ -1,0 +1,53 @@
+- name: Log in to Semaphore API and get Token
+  ansible.builtin.uri:
+    url: "{{ ocp_infra_semaphore_url }}/api/auth/login"
+    method: POST
+    body_format: json
+    body:
+      auth: "{{ ocp_infra_semaphore_admin_user_name }}"
+      password: "{{ ocp_infra_semaphore_admin_user_password }}"
+    status_code: 204
+  register: login_response
+  no_log: true
+
+- name: Generate persistent API token
+  ansible.builtin.uri:
+    url: "{{ ocp_infra_semaphore_url }}/api/user/tokens"
+    method: POST
+    body_format: json
+    headers:
+      Cookie: "{{ login_response.set_cookie }}"
+    status_code: 201
+  register: auth_token
+
+- name: Read existing projects in Semaphore
+  ansible.builtin.uri:
+    url: "{{ ocp_infra_semaphore_url }}/api/projects"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ auth_token.json.id }}"
+  register: existing_projects
+
+- name: Determine if project already exists
+  ansible.builtin.set_fact:
+    project_exists: "{{ existing_projects.json | selectattr('name', 'equalto', ocp_infra_semaphore_project_name) | list | length > 0 }}"  # yamllint disable-line rule:line-length
+
+- name: Fetch backup file
+  ansible.builtin.slurp:
+    src: "{{ ocp_infra_semaphore_backup_dir }}/{{ ocp_infra_semaphore_backup_filename }}"
+  register: backup_file_contents
+  when: not project_exists
+
+- name: Post backup file to Semaphore API
+  ansible.builtin.uri:
+    url: "{{ ocp_infra_semaphore_url }}/api/projects/restore"
+    method: POST
+    headers:
+      Accept: "application/json"
+      Content-Type: "application/json"
+      Authorization: "Bearer {{ auth_token.json.id }}"
+    body: "{{ backup_file_contents['content'] | b64decode | from_json }}"
+    body_format: json
+    status_code: [200, 201, 204]
+  when: not project_exists
+  register: restore_response

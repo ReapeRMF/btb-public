@@ -1,0 +1,15 @@
+- name: Create mirror_push User Auth File
+  ansible.builtin.template:
+   src: mirror-push.json.j2
+   dest: "{{ ocp_imageset_edge_oc_binary_stage_dir }}/mirror-push.json"
+   owner: root
+   group: root
+   mode: "0640"
+
+- name: Create mirror_pull User Auth File
+  ansible.builtin.template:
+   src: mirror-pull.json.j2
+   dest: "{{ ocp_imageset_edge_oc_binary_stage_dir }}/mirror-pull.json"
+   owner: root
+   group: root
+   mode: "0640"

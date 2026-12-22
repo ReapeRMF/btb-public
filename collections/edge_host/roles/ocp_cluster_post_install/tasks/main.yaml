@@ -1,0 +1,8 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: configure oc client
+  import_tasks: oc-config.yaml
+
+- name: configure OCP catalog sources
+  import_tasks: ocp-operator-catalogs.yaml

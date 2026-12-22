@@ -1,0 +1,11 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+# This is for testing of bare metal OCP clusters when BMC is unavailable and UPI is needed
+# - name: configure HAProxy
+#  import_tasks: haproxy.yaml
+
+# Uncomment this for development only
+# It will undo certain hardening settings
+- name: configure session timeout
+  import_tasks: sessions.yaml

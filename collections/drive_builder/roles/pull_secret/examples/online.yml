@@ -1,0 +1,66 @@
+---
+# Prompts only when the hand-placed file is missing, online fetch is on,
+# RH_OFFLINE_TOKEN is empty, and stdin is a terminal. Enter does not
+# replace a token that is already set. The prompt has no timeout.
+- name: Fetch an auth file with an offline token
+  hosts: localhost
+  gather_facts: false
+  vars:
+    ansible_pipelining: true
+    _pull_secret_online_fetch_enabled: true
+  tasks:
+    - name: Record whether an offline token is already set
+      ansible.builtin.set_fact:
+        _pull_secret_token_present: "{{ _pull_secret_offline_token | default('') | length > 0 }}"
+      no_log: true
+
+    - name: Record the hand-placed file
+      ansible.builtin.stat:
+        path: "{{ _pull_secret_manual_path }}"
+      register: hand_placed
+      when: _pull_secret_manual_path | default('') | length > 0
+
+    - name: Detect a terminal
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "import sys; raise SystemExit(0 if sys.stdin.isatty() else 1)"
+      register: console_is_tty
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Prompt for the offline token
+      ansible.builtin.pause:
+        prompt: Red Hat offline token
+        echo: false
+      register: offline_prompt
+      when:
+        - not (hand_placed.stat.exists | default(false))
+        - _pull_secret_online_fetch_enabled | bool
+        - not (_pull_secret_token_present | bool)
+        - console_is_tty.rc == 0
+
+    - name: Keep a typed token
+      ansible.builtin.set_fact:
+        _pull_secret_offline_token: "{{ offline_prompt.user_input }}"
+      no_log: true
+      when:
+        - offline_prompt.user_input is defined
+        - offline_prompt.user_input | length > 0
+
+    - name: Resolve the auth file
+      block:
+        - name: Apply the auth role
+          ansible.builtin.include_role:
+            name: pull_secret
+      always:
+        - name: Remove the temporary online document
+          ansible.builtin.file:
+            path: "{{ _pull_secret_runtime_path }}"
+            state: absent
+          when:
+            - _pull_secret_ephemeral | default(false) | bool
+            - _pull_secret_runtime_path | default('') != _pull_secret_manual_path
+          no_log: true

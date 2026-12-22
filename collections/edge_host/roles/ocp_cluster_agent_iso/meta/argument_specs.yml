@@ -1,0 +1,91 @@
+---
+argument_specs:
+  main:
+    short_description: Build (or only verify) the OpenShift agent ISO.
+    description:
+      - Reads install-config.yaml and agent-config.yaml and runs openshift-install agent create image.
+      - A stamp of the input sha256 sums skips the build on a re-run with the same inputs.
+      - Refuses to rebuild where the nodes booted, an install started or it finished, unless forced.
+      - Refuses an install-config.yaml without the mirror (imageDigestSources) and its CA (additionalTrustBundle).
+    options:
+      ocp_cluster_agent_iso_install_dir:
+        type: path
+        description:
+          - Directory openshift-install runs in (ISO, auth/, state).
+          - Defaults to ocp_cluster_install_dir, else /opt/ocp/baremetal/4.20.36/install.
+      ocp_cluster_agent_iso_source_dir:
+        type: path
+        description:
+          - Where the config pair is read from. Defaults to the install dir.
+          - The kept copy in <install_dir>/.btb-src is used when the pair is not here.
+      ocp_cluster_agent_iso_installer_bin:
+        type: path
+        description: Installer binary. Defaults to openshift-install-fips beside the install dir.
+      ocp_cluster_agent_iso_iso_filename:
+        type: str
+        default: agent.x86_64.iso
+        description: ISO file name openshift-install writes.
+      ocp_cluster_agent_iso_nmstatectl_required:
+        type: bool
+        default: true
+        description: Fail early when nmstatectl is missing.
+      ocp_cluster_agent_iso_nmstatectl_path:
+        type: path
+        default: /usr/bin/nmstatectl
+        description: Where nmstatectl is expected.
+      ocp_cluster_agent_iso_airgapped:
+        type: bool
+        default: true
+        description: Refuse an install-config.yaml without imageDigestSources and additionalTrustBundle.
+      ocp_cluster_agent_iso_verify_only:
+        type: bool
+        default: false
+        description: Only run agent create cluster-manifests on a scratch copy.
+      ocp_cluster_agent_iso_publish_enabled:
+        type: bool
+        default: false
+        description: Copy the ISO to the publish dir for httpd.
+      ocp_cluster_agent_iso_publish_dir:
+        type: path
+        default: /var/www/html/pub/ocp-agent
+        description: Directory httpd serves the ISO from.
+      ocp_cluster_agent_iso_publish_group:
+        type: str
+        default: apache
+        description: Group httpd runs as. The published ISO and its directory are readable by it only.
+      ocp_cluster_agent_iso_publish_mode:
+        type: str
+        default: "0640"
+        description: Mode of the published ISO.
+      ocp_cluster_agent_iso_publish_allowed_networks:
+        type: list
+        elements: str
+        default: []
+        description:
+          - Addresses or CIDRs (the BMC network) allowed to fetch the ISO, via an httpd Require ip drop-in.
+          - Empty writes no drop-in, so any host that reaches httpd can fetch it.
+      ocp_cluster_agent_iso_publish_httpd_conf:
+        type: path
+        default: /etc/httpd/conf.d/btb-ocp-agent-iso.conf
+        description: Path of the httpd drop-in.
+      ocp_cluster_agent_iso_publish_httpd_reload:
+        type: bool
+        default: true
+        description: Reload httpd when the drop-in changes.
+      ocp_cluster_agent_iso_force:
+        type: bool
+        description:
+          - Rebuild even when inputs match, and allow it where the nodes booted or an install started or finished.
+          - A forced rebuild removes the boot, started and complete markers.
+          - Defaults to ocp_cluster_install_force, else false.
+  unpublish:
+    short_description: Remove the published agent ISO after the install.
+    options:
+      ocp_cluster_agent_iso_publish_dir:
+        type: path
+        default: /var/www/html/pub/ocp-agent
+        description: Directory httpd serves the ISO from.
+      ocp_cluster_agent_iso_iso_filename:
+        type: str
+        default: agent.x86_64.iso
+        description: ISO file name.

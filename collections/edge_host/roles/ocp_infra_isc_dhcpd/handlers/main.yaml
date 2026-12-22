@@ -1,0 +1,10 @@
+- name: restart dhcpd
+  ansible.builtin.systemd_service:
+    name: dhcpd
+    state: restarted
+    daemon_reload: true
+
+- name: restart firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: reloaded

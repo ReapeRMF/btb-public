@@ -1,0 +1,14 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Install DNS
+  ansible.builtin.import_tasks: install-dns.yaml
+  tags:
+    - DNS
+    - dns
+
+- name: Configure DNS
+  ansible.builtin.import_tasks: configure-dns.yaml
+  tags:
+    - DNS
+    - dns

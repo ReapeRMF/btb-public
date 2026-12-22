@@ -1,0 +1,60 @@
+# Role defaults. Every site value is an input. Nothing here is a production
+# value. The two paths below are where the edge host image puts the tools.
+# A copy on another host overrides them.
+
+# Master switch. true runs the role, false skips every task.
+ocp_cluster_admin_user_enabled: true
+
+# Name of the cluster-admin user the role creates.
+ocp_cluster_admin_user_name: ocpadmin
+
+# The installer's output directory. It holds auth/kubeconfig and
+# auth/kubeadmin-password. Required unless ocp_cluster_admin_user_kubeconfig is
+# set. A future install play passes the directory it ran openshift-install in.
+ocp_cluster_admin_user_ocp_install_dir: ""
+# Admin kubeconfig. Empty derives <install dir>/auth/kubeconfig.
+ocp_cluster_admin_user_kubeconfig: >-
+  {{ (ocp_cluster_admin_user_ocp_install_dir ~ '/auth/kubeconfig')
+     if ocp_cluster_admin_user_ocp_install_dir | length > 0 else '' }}
+# Only named in the final message as the break-glass login. The role never reads it.
+ocp_cluster_admin_user_kubeadmin_password_file: >-
+  {{ (ocp_cluster_admin_user_ocp_install_dir ~ '/auth/kubeadmin-password')
+     if ocp_cluster_admin_user_ocp_install_dir | length > 0 else '' }}
+# API URL for the verification login. Empty reads it from the kubeconfig.
+ocp_cluster_admin_user_api_url: ""
+
+# Absolute paths on the host the tasks run on.
+ocp_cluster_admin_user_oc_path: /usr/local/bin/oc
+# htpasswd ships in httpd-tools, which the httpd package in payload/ks.cfg pulls in.
+ocp_cluster_admin_user_htpasswd_path: /usr/bin/htpasswd
+
+# The shared edge password. Empty reads it with the vault-id client below.
+# Do not put the real password in a file. Pass it from a vault if you must set it.
+ocp_cluster_admin_user_password: ""
+# The vault-id client prints the shared password on stdout. On the builder use
+# scripts/site-vault-id.sh. /root/.edge-secret is shredded after first boot.
+ocp_cluster_admin_user_password_command: /usr/local/sbin/site-vault-id
+# bcrypt cost for htpasswd -C. 4 to 17.
+ocp_cluster_admin_user_bcrypt_cost: 10
+
+# Replace an identity provider that has the role's name but is not the role's own
+# HTPasswd provider (another type, or another secret). false fails with a message.
+ocp_cluster_admin_user_idp_replace_existing: false
+
+ocp_cluster_admin_user_secret_name: htpass-secret-ocpadmin
+ocp_cluster_admin_user_idp_name: ocpadmin-htpasswd
+ocp_cluster_admin_user_clusterrolebinding_name: ocpadmin-cluster-admin
+
+# Seconds each oc call may take before it fails.
+ocp_cluster_admin_user_request_timeout: 30s
+# Wait for the authentication cluster operator. 40 tries 15 s apart is 10 min.
+ocp_cluster_admin_user_wait_retries: 40
+ocp_cluster_admin_user_wait_delay: 15
+# Wait for the first ocpadmin login after a change. 30 tries 20 s apart is 10 min.
+ocp_cluster_admin_user_login_retries: 30
+ocp_cluster_admin_user_login_delay: 20
+# Verify the TLS certificates during the verification login. The CA bundle is
+# the kubeconfig CA plus the default ingress CA. ocp_cluster_admin_user_ca_file
+# replaces that bundle (a path on the host). false skips verification.
+ocp_cluster_admin_user_login_verify_tls: true
+ocp_cluster_admin_user_ca_file: ""

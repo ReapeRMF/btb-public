@@ -1,0 +1,8 @@
+namespace: community
+name: libvirt
+version: "0.0.0"
+authors:
+  - Build the Builder
+description: Syntax-check stub. Not a working collection.
+license:
+  - MIT-0

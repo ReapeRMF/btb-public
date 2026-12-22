@@ -1,0 +1,2 @@
+- name: Install Operator
+  import_tasks: install-operator.yaml

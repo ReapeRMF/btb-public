@@ -1,0 +1,8 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Install MariaDB
+  import_tasks: mariadb-install.yaml
+  tags:
+    - MariaDB
+    - mariadb

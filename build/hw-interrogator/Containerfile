@@ -1,0 +1,32 @@
+# Pinned to the digest in manifest/image-digests.txt.
+# Debian package names (grub-efi-amd64-bin) do not match UBI9.
+FROM python:3.12-slim@sha256:4840d514c583a4d3d8cad3940e68dee6f0f6f3635c12fcd0a3d74c21a5b93a54
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# versions.yml leaves these packages unpinned until a reposync records NVRs.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        grub-efi-amd64-bin \
+        mtools \
+        dosfstools \
+        xorriso \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt collector.py gunicorn.conf.py report_adapter.py hw-interrogator-entrypoint.sh ./
+# Staged by playbooks/build_discovery_image.yml. The image builds the
+# virtual-media ISO from these files when the host service starts.
+COPY vmlinuz initrd.img build-virtual-media-iso.sh /opt/hw-interrogator/
+RUN pip install --no-cache-dir --requirement requirements.txt \
+    && chmod 0755 /app/hw-interrogator-entrypoint.sh /opt/hw-interrogator/build-virtual-media-iso.sh \
+    && test -s /opt/hw-interrogator/vmlinuz \
+    && test -s /opt/hw-interrogator/initrd.img \
+    && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin interrogator \
+    && chown -R interrogator:interrogator /app /opt/hw-interrogator
+
+EXPOSE 5000
+USER interrogator
+ENTRYPOINT ["/app/hw-interrogator-entrypoint.sh"]

@@ -1,0 +1,8 @@
+---
+- name: Test catalog links
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: btb
+      vars:
+        btb_action: test_links

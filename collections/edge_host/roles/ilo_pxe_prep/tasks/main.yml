@@ -1,0 +1,186 @@
+---
+- name: Record the installed community.general version
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_general_version: "{{ '' | ilo_pxe_prep_general_version }}"
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Require community.general 7.5.0 or newer
+  ansible.builtin.assert:
+    that:
+      - ilo_pxe_prep_general_version is version('7.5.0', '>=')
+    fail_msg: >-
+      ilo_pxe_prep needs community.general 7.5.0 or newer.
+      SetOneTimeBoot's boot_override_mode has been present since 3.5.0.
+      This role writes Secure Boot with ansible.builtin.uri, not
+      redfish_config SetSecureBoot, because 8.3.0 SetSecureBoot skips a
+      value that already matches the active resource. This controller
+      has {{ ilo_pxe_prep_general_version }}. The repo pin is 8.3.0 in
+      collections/edge_host/requirements.yml.
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Require ilo_pxe_prep_action apply or restore
+  ansible.builtin.fail:
+    msg: >-
+      ilo_pxe_prep_action must be apply or restore.
+      Got {{ ilo_pxe_prep_action }}.
+  when: ilo_pxe_prep_action not in ['apply', 'restore']
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+# Empty boot_mode is omitted: it uses the generation default. Do not list
+# empty as an argument_specs choice; Ansible renders that as
+# "must be one of: , uefi, legacy".
+- name: Require ilo_pxe_prep_boot_mode empty, uefi, or legacy
+  ansible.builtin.fail:
+    msg: >-
+      ilo_pxe_prep_boot_mode must be empty (the generation default), uefi,
+      or legacy. Got {{ ilo_pxe_prep_boot_mode }}.
+  when: (ilo_pxe_prep_boot_mode | default('') | trim | lower) not in ['', 'uefi', 'legacy']
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+# Lowercase first, as the filter does, so LOM and lom are both accepted.
+- name: Require ilo_pxe_prep_nic.location lom, flexlom, or slot
+  ansible.builtin.fail:
+    msg: >-
+      ilo_pxe_prep_nic.location must be lom, flexlom, or slot.
+      Got {{ ilo_pxe_prep_nic.location | default('') }}.
+  when: (ilo_pxe_prep_nic.location | default('lom') | trim | lower) not in ['lom', 'flexlom', 'slot']
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Refuse a restore tag while the action is apply
+  ansible.builtin.fail:
+    msg: >-
+      --tags restore does not switch the action by itself.
+      Re-run with -e ilo_pxe_prep_action=restore --tags restore.
+  when:
+    - ilo_pxe_prep_action != 'restore'
+    - "'restore' in ansible_run_tags"
+    - "'all' not in ansible_run_tags"
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Refuse an apply-only tag while the action is restore
+  ansible.builtin.fail:
+    msg: >-
+      ilo_pxe_prep_action is restore, and this run's tags do not include restore.
+      Re-run with --tags restore, or drop the tag limit.
+  when:
+    - ilo_pxe_prep_action == 'restore'
+    - "'restore' not in ansible_run_tags"
+    - "'ilo_pxe_prep' not in ansible_run_tags"
+    - "'all' not in ansible_run_tags"
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Record whether iLO credentials were provided
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_credentials_present: >-
+      {{
+        (ilo_pxe_prep_username | default('') | length) > 0
+        and (ilo_pxe_prep_password | default('') | length) > 0
+      }}
+  no_log: true
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Require iLO credentials
+  ansible.builtin.fail:
+    msg: >-
+      Set ilo_pxe_prep_username and the matching iLO secret before running
+      this role. Vaulted group_vars are the usual place.
+  when: not (ilo_pxe_prep_credentials_present | bool)
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Record the iLO base URI and snapshot path
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_baseuri: >-
+      {{
+        ilo_pxe_prep_host
+        if (ilo_pxe_prep_host | default('') | length) > 0
+        else (ilo_host | default(''))
+      }}
+    ilo_pxe_prep_snapshot_filename: "{{ inventory_hostname | regex_replace('[^A-Za-z0-9_.-]', '_') }}.json"
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Require an iLO address
+  ansible.builtin.fail:
+    msg: >-
+      Set ilo_host or ilo_pxe_prep_host to the iLO address (host or host:port)
+      for {{ inventory_hostname }}.
+  when: ilo_pxe_prep_baseuri | length == 0
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Refuse an empty snapshot file name
+  ansible.builtin.fail:
+    msg: >-
+      inventory_hostname {{ inventory_hostname }} cannot be used as a snapshot file name.
+  when: ilo_pxe_prep_snapshot_filename == '.json'
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Record the snapshot path
+  ansible.builtin.set_fact:
+    ilo_pxe_prep_snapshot_path: "{{ ilo_pxe_prep_snapshot_dir }}/{{ ilo_pxe_prep_snapshot_filename }}"
+  delegate_to: localhost
+  become: false
+  tags:
+    - always
+
+- name: Apply PXE settings on iLO
+  ansible.builtin.include_tasks:
+    file: apply.yml
+    apply:
+      delegate_to: localhost
+      become: false
+      tags:
+        - ilo_pxe_prep
+        - apply
+  when: ilo_pxe_prep_action == 'apply'
+  tags:
+    - ilo_pxe_prep
+    - apply
+
+- name: Restore iLO settings from the snapshot
+  ansible.builtin.include_tasks:
+    file: restore.yml
+    apply:
+      delegate_to: localhost
+      become: false
+      tags:
+        - ilo_pxe_prep
+        - restore
+  when: ilo_pxe_prep_action == 'restore'
+  tags:
+    - ilo_pxe_prep
+    - restore

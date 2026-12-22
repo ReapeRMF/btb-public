@@ -1,0 +1,21 @@
+---
+# Optional component. true matches the current install.
+# When false, this role does not install the collector or publish its ISO.
+# The on-media bundle name stays hw-interrogator.
+hw_collector_enabled: true
+collector_user: hwinterrogator
+collector_group: hwinterrogator
+# Discovery nodes post reports here. The virtual-media ISO is served by
+# httpd. The metal UI listens on 3003. This port is neither of those.
+collector_port: 5000
+collector_bind_address: "0.0.0.0"
+collector_data_dir: /var/lib/hardware-inventory
+collector_nextboot_dir: "{{ pxe_http_root | default('/var/www/html') }}/nextboot"
+collector_image: local/hw-interrogator:latest
+collector_image_tar: /var/lib/hw-interrogator/hw-interrogator-image.tar
+# Where a stored report is forwarded. This is the metal UI, not the
+# collector's listen port.
+collector_builder_api_url: "http://127.0.0.1:3003"
+collector_builder_retry_interval: 30
+# Empty lets the service use the host's default-route address.
+collector_bastion_ip: ""

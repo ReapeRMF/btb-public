@@ -1,0 +1,111 @@
+---
+# Defaults for collections/drive_builder/roles/btb. Playbooks set btb_action.
+# Paths such as btb_root, cache_dir, and drive_stage come from
+# site-example/inventory/group_vars/all/main.yml. Command-line -e overrides these.
+
+btb_action: ""
+# Shared with the edge host. true is the current install.
+# false skips the Ansible image build only. Kickstart %post still
+# requires the staged archives until a later change.
+hw_collector_enabled: true  # noqa: var-naming[no-role-prefix]
+ocp_metal_ui_enabled: true  # noqa: var-naming[no-role-prefix]
+btb_auth_vault: "{{ drive_stage }}/secrets/pull-secret.json"
+btb_vault_client: "{{ btb_root }}/scripts/site-vault-id.sh"
+btb_write_disk: false
+btb_refresh_automation: false
+# ./btb sets this for one run when every registry.redhat.io image and the
+# oc-mirror imageset are already staged and verified. Fetch then skips
+# oc-mirror, which would read the Red Hat operator index with a login.
+btb_rh_login_skipped: false
+
+# Read-only probes and image pulls use these files.
+btb_image_digests: "{{ btb_root }}/manifest/image-digests.txt"
+btb_checksum_dir: "{{ cache_dir }}/checksums"
+btb_signing_key: "{{ role_path }}/files/keys/redhat-release-2.asc"
+
+# Discovery build. 192.0.2.0/24 is the documentation range. The installed
+# host rebuilds the virtual-media ISO with its own address.
+btb_collector_api_url: "http://192.0.2.1:5000/api/inventory"
+
+# Serials in site-example/inventory/group_vars/all/local.yml. That file is gitignored.
+btb_extra_refused_serials: "{{ extra_refused_serials | default([]) }}"
+
+# Fetch preflight (tasks/fetch_preflight.yml). Commands fetch runs.
+# xorriso is checked separately, only when fetch has to read the DVD.
+btb_fetch_required_commands:
+  - podman
+  - dnf
+  - rpm
+  - gpg
+  - ansible-galaxy
+  - tar
+  - gzip
+# Disk budgets in GiB. These are estimates, not measurements. stage is
+# the ~293 GB full-stage copy from the 2026-12-09 audit, rounded up. Space
+# already used under drive_stage (du -sL), cache_dir/oc-mirror, and podman
+# storage counts toward its budget, so a resumed fetch needs only the rest.
+# tmp is scratch for one get_url download (ansible.cfg remote_tmp).
+btb_fetch_space_check_enabled: true
+# The built-in budgets. fetch_preflight.yml merges the operator's
+# btb_fetch_space_estimates_gb over this, so a partial override works.
+btb_fetch_space_estimates_default_gb:
+  stage: 300
+  oc_mirror_cache: 100
+  podman_storage: 40
+  tmp: 4
+btb_fetch_space_estimates_gb:
+  stage: 300
+  oc_mirror_cache: 100
+  podman_storage: 40
+  tmp: 4
+# ./btb points ANSIBLE_REMOTE_TMP at cache/ansible-tmp/<user>; get_url
+# stages each download there. Without ./btb this falls back to /tmp.
+btb_fetch_tmp_dir: "{{ (lookup('ansible.builtin.env', 'ANSIBLE_REMOTE_TMP') | default('/tmp', true)) | expanduser }}"
+# Yum repositories. trimmed (the default) syncs only the packages in
+# pins/packages.yml and btb_packages_extra, at their newest version (or
+# btb_package_floors..newest), with their full dependency closure, and
+# regenerates the repo metadata with createrepo_c. full mirrors every
+# version of every package, as fetch did before. See docs/reposync.md.
+btb_reposync_mode: trimmed
+# Operator additions to pins/packages.yml, for example [htop, "@development"].
+btb_packages_extra: []
+# The offline closure check, the pinned-package install test and the
+# before/after size report that fetch runs after the sync. true (the
+# default) keeps all three. false skips them, for example on a repeat run
+# of a full mirror where only the download matters.
+btb_reposync_closure_check: true
+# Scratch for the selection, the closure check and the DVD repodata.
+btb_trim_dir: "{{ cache_dir }}/trim"
+
+# The one imageset release payload/ks.cfg copies to /var/ocp. Assemble
+# refuses a pin set without it. Changing it needs a kickstart change.
+btb_kickstart_imageset_version: "4.20.36"
+
+# Audit #9. The discovery ramdisk tasks (hw_discovery build-ipa.yml) come
+# from this repository, so they match the rest of the checkout. Point this
+# at another copy, for example {{ ansible_src }}/roles/hw_discovery, only
+# on purpose.
+btb_hw_discovery_role_dir: "{{ btb_root }}/collections/edge_host/roles/hw_discovery"
+
+# Audit #13. A saved image this project builds is rebuilt when what built
+# it changed: its Containerfile, build context, or source tree, and the
+# settings listed here. The record is <archive>.inputs beside the archive
+# (scripts/build_inputs.py). An archive with no record is treated as up to
+# date, and its current inputs are recorded.
+# The Containerfiles pin their base images by digest and their builder
+# versions as ARGs, so those pins are covered by the Containerfile hash.
+# false keeps the old rule: a complete tar is never rebuilt.
+btb_build_inputs_check_enabled: true
+btb_build_inputs_ui:
+  - "{{ airgap_ui_src }}"
+btb_build_inputs_ipa_builder:
+  - "{{ btb_root }}/build/ipa-builder"
+btb_build_inputs_services:
+  - "{{ btb_root }}/build/services"
+btb_build_inputs_hw_interrogator:
+  - "{{ btb_root }}/build/hw-interrogator"
+  - "{{ btb_root }}/build/ipa-builder"
+  - "{{ ansible_src }}/roles/hw_collector/files"
+  - "{{ btb_hw_discovery_role_dir }}"
+  - "centos_stream_version={{ centos_stream_version }}"
+  - "collector_api_url={{ btb_collector_api_url }}"

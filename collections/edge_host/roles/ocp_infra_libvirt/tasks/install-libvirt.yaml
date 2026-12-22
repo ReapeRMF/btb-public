@@ -1,0 +1,17 @@
+- name: Install virtualization environment
+  ansible.builtin.dnf:
+   name: '@Virtualization Host'
+   state: present
+
+- name: Install necessary virtualization packages
+  ansible.builtin.dnf:
+   name:
+    - virt-install
+    - virt-manager
+   state: present
+
+- name: Enable and start the libvirtd service
+  ansible.builtin.service:
+   name: libvirtd
+   enabled: true
+   state: started

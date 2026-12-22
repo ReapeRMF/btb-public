@@ -1,0 +1,15 @@
+# Copied to edge/ on OEMDRV by scripts/stage-drive-payload.sh and installed
+# (left disabled) only by the pending payload/ks.cfg change. Enable it to let the
+# Airgap UI Install button start the install play:
+#   systemctl enable --now ocp-install-runner.path
+# The runner still does nothing until /etc/sysconfig/ocp-install-runner
+# sets OCP_INSTALL_ENABLED=1. See docs/ocp-install-runner.md.
+[Unit]
+Description=Watch for Airgap UI OpenShift install requests
+
+[Path]
+PathChanged=/var/lib/ocp-metal-ui/ansible-workspace/ocp-install-requests
+Unit=ocp-install-runner.service
+
+[Install]
+WantedBy=paths.target

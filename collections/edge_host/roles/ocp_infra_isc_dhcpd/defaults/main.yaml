@@ -1,0 +1,18 @@
+dhcp_image: localhost/dhcp:latest
+
+# Host podman. The edge play does not replace this.
+_dhcp_podman_cmd:
+  - podman
+
+# genesisNic from group_vars/ocp.yml. dhcpd hears broadcasts on this
+# interface only. The fallback is the kickstart NIC.
+isc_dhcpd_interface: "{{ genesisNic | default('eno5', true) }}"
+
+# Standalone default. Host httpd listens on 8080. Port 80 is Quay.
+# deploy_airgap_bastion.yml asserts this equals pxe_http_port and
+# passes that one port to both roles.
+isc_dhcpd_ipxe_http_port: 8080
+
+# The iPXE user-class filename. Override the whole URL to point
+# the script at a different host. No site address is built in.
+isc_dhcpd_ipxe_boot_url: "http://{{ isc_dhcpd_pxe_next_server }}:{{ isc_dhcpd_ipxe_http_port }}/ipxe/boot.ipxe"

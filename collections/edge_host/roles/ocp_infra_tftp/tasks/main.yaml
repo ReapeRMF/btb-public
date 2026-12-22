@@ -1,0 +1,5 @@
+- name: Install TFTP
+  import_tasks: install-tftp.yaml
+
+- name: Configure TFTP
+  import_tasks: configure-tftp.yaml

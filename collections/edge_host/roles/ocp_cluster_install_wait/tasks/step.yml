@@ -1,0 +1,38 @@
+---
+# Runs one wait-for step unless an earlier step of this attempt failed.
+
+- name: Run openshift-install agent wait-for {{ _ocp_cluster_install_wait_step }}
+  ansible.builtin.command:
+    argv:
+      - flock
+      - -n
+      - -E
+      - "75"
+      - "{{ ocp_cluster_install_wait_install_dir }}/.btb-install.lock"
+      - timeout
+      - --kill-after=30
+      - "{{ [(_ocp_cluster_install_wait_deadline | int) - (now(utc=true).timestamp() | int), 1] | max }}s"
+      - "{{ ocp_cluster_install_wait_installer_bin }}"
+      - agent
+      - wait-for
+      - "{{ _ocp_cluster_install_wait_step }}"
+      - --dir
+      - "{{ ocp_cluster_install_wait_install_dir }}"
+      - --log-level
+      - "{{ ocp_cluster_install_wait_log_level }}"
+  register: _ocp_cluster_install_wait_run
+  changed_when: false
+  failed_when: _ocp_cluster_install_wait_run.rc == 75
+  when: >-
+    _ocp_cluster_install_wait_step == 'bootstrap-complete'
+    or (_ocp_cluster_install_wait_last.rc | default(1) | int) == 0
+
+- name: Record the step result
+  ansible.builtin.set_fact:
+    _ocp_cluster_install_wait_last:
+      step: "{{ _ocp_cluster_install_wait_step }}"
+      rc: "{{ _ocp_cluster_install_wait_run.rc }}"
+      tail: "{{ (_ocp_cluster_install_wait_run.stderr_lines | default([]))[-5:] | join(' | ') }}"
+    _ocp_cluster_install_wait_done: >-
+      {{ _ocp_cluster_install_wait_step == 'install-complete' and _ocp_cluster_install_wait_run.rc == 0 }}
+  when: _ocp_cluster_install_wait_run is not skipped

@@ -1,0 +1,9 @@
+---
+# Downloads published files into cache/drive. Not run by site.yml.
+- name: Download published artifacts into the stage
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: btb
+      vars:
+        btb_action: fetch

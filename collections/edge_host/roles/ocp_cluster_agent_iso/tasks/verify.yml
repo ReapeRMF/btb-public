@@ -1,0 +1,61 @@
+---
+# Validate the pair the way openshift-install does, without building an ISO
+# and without touching the install dir. cluster-manifests consumes its
+# inputs, so it runs on a scratch copy. check_mode false: --check verifies too.
+
+- name: Create a scratch directory for the check
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: btb-agent-verify-
+  register: _ocp_cluster_agent_iso_scratch
+  check_mode: false
+
+- name: Verify in the scratch directory
+  block:
+    - name: Copy the config pair to the scratch directory
+      ansible.builtin.copy:
+        src: "{{ _ocp_cluster_agent_iso_src }}/{{ item }}"
+        dest: "{{ _ocp_cluster_agent_iso_scratch.path }}/{{ item }}"
+        remote_src: true
+        mode: "0600"
+      loop:
+        - install-config.yaml
+        - agent-config.yaml
+      check_mode: false
+      # install-config.yaml carries the pull secret.
+      no_log: true
+
+    - name: Run openshift-install agent create cluster-manifests
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_cluster_agent_iso_installer_bin }}"
+          - agent
+          - create
+          - cluster-manifests
+          - --dir
+          - "{{ _ocp_cluster_agent_iso_scratch.path }}"
+      register: _ocp_cluster_agent_iso_verify
+      changed_when: false
+      failed_when: false
+      check_mode: false
+  always:
+    - name: Remove the scratch directory
+      ansible.builtin.file:
+        path: "{{ _ocp_cluster_agent_iso_scratch.path }}"
+        state: absent
+      check_mode: false
+
+- name: Record the verify result
+  ansible.builtin.set_fact:
+    ocp_cluster_agent_iso_verify_ok: "{{ _ocp_cluster_agent_iso_verify.rc == 0 }}"
+    ocp_cluster_agent_iso_verify_output: >-
+      {{ (_ocp_cluster_agent_iso_verify.stderr_lines | default([]))[-20:] | join('\n') }}
+
+- name: Stop when openshift-install rejects the config pair
+  ansible.builtin.assert:
+    that:
+      - ocp_cluster_agent_iso_verify_ok | bool
+    fail_msg: >-
+      openshift-install agent create cluster-manifests rejected the files in
+      {{ _ocp_cluster_agent_iso_src }}: {{ ocp_cluster_agent_iso_verify_output }}
+    success_msg: openshift-install accepted install-config.yaml and agent-config.yaml.

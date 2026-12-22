@@ -1,0 +1,10 @@
+- name: Add Team Members to Quay Teams
+  infra.quay_configuration.quay_team:
+    quay_host: "{{ ocp_imageset_quay_preferred_url_scheme }}://{{ ocp_imageset_quay_server_fqdn }}"
+    validate_certs: "{{ ocp_imageset_quay_validate_cert }}"
+    quay_username: "{{ ocp_imageset_quay_users[0].username }}"
+    quay_password: "{{ ocp_imageset_quay_users[0].password }}"
+    name: "{{ quay_teams_array.name }}"
+    organization: "{{ quay_orgs_array.name }}"
+    members: "{{ quay_team_members_array.username }}"
+  no_log: true

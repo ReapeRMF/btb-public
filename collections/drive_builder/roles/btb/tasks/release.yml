@@ -1,0 +1,95 @@
+---
+# One OpenShift release and its RHCOS live ISO.
+# Both checksum files are signed messages from Red Hat release key 2.
+
+- name: Create the checksum directory {{ release.version }}
+  ansible.builtin.file:
+    path: "{{ cache_dir }}/checksums"
+    state: directory
+    mode: "0755"
+
+- name: Download the OpenShift checksum file {{ release.version }}
+  ansible.builtin.get_url:
+    url: "{{ openshift_mirror }}/clients/ocp/{{ release.version }}/sha256sum.txt"
+    dest: "{{ cache_dir }}/checksums/openshift-{{ release.version }}-sha256sum.txt"
+    mode: "0644"
+
+- name: Download the OpenShift checksum signature {{ release.version }}
+  ansible.builtin.get_url:
+    url: "{{ openshift_mirror }}/clients/ocp/{{ release.version }}/sha256sum.txt.gpg"
+    dest: "{{ cache_dir }}/checksums/openshift-{{ release.version }}-sha256sum.txt.gpg"
+    mode: "0644"
+
+- name: Verify the OpenShift checksum signature {{ release.version }}
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/verify-signed-checksum.sh"
+      - "{{ role_path }}/files/keys/redhat-release-2.asc"
+      - "{{ cache_dir }}/checksums/openshift-{{ release.version }}-sha256sum.txt.gpg"
+      - "{{ cache_dir }}/checksums/openshift-{{ release.version }}-sha256sum.txt"
+  changed_when: false
+  check_mode: false
+
+- name: Download the RHCOS checksum file {{ release.rhcos }}
+  ansible.builtin.get_url:
+    url: "{{ openshift_mirror }}/{{ release.rhcos_path }}/sha256sum.txt"
+    dest: "{{ cache_dir }}/checksums/rhcos-{{ release.rhcos }}-sha256sum.txt"
+    mode: "0644"
+
+- name: Download the RHCOS checksum signature {{ release.rhcos }}
+  ansible.builtin.get_url:
+    url: "{{ openshift_mirror }}/{{ release.rhcos_path }}/sha256sum.txt.gpg"
+    dest: "{{ cache_dir }}/checksums/rhcos-{{ release.rhcos }}-sha256sum.txt.gpg"
+    mode: "0644"
+
+- name: Verify the RHCOS checksum signature {{ release.rhcos }}
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/verify-signed-checksum.sh"
+      - "{{ role_path }}/files/keys/redhat-release-2.asc"
+      - "{{ cache_dir }}/checksums/rhcos-{{ release.rhcos }}-sha256sum.txt.gpg"
+      - "{{ cache_dir }}/checksums/rhcos-{{ release.rhcos }}-sha256sum.txt"
+  changed_when: false
+  check_mode: false
+
+- name: Read the OpenShift client checksum {{ item }}
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/sha256_for.py"
+      - "{{ cache_dir }}/checksums/openshift-{{ release.version }}-sha256sum.txt"
+      - "{{ item }}"
+  loop: "{{ openshift_client_files }}"
+  register: btb_client_sha
+  changed_when: false
+  check_mode: false
+
+- name: Download OpenShift clients {{ release.version }}
+  ansible.builtin.get_url:
+    url: "{{ openshift_mirror }}/clients/ocp/{{ release.version }}/{{ item.item }}"
+    dest: "{{ drive_stage }}/html/pub/openshift-v4/x86_64/clients/ocp/{{ release.version }}/{{ item.item }}"
+    mode: "0644"
+    checksum: "sha256:{{ item.stdout }}"
+  loop: "{{ btb_client_sha.results }}"
+  loop_control:
+    label: "{{ release.version }}/{{ item.item }}"
+
+- name: Read the RHCOS checksum {{ release.rhcos }}
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/sha256_for.py"
+      - "{{ cache_dir }}/checksums/rhcos-{{ release.rhcos }}-sha256sum.txt"
+      - "{{ release.rhcos_file }}"
+  register: btb_rhcos_sha
+  changed_when: false
+  check_mode: false
+
+- name: Download the RHCOS live ISO {{ release.rhcos }}
+  ansible.builtin.get_url:
+    url: "{{ openshift_mirror }}/{{ release.rhcos_path }}/{{ release.rhcos_file }}"
+    dest: "{{ drive_stage }}/{{ release.rhcos_dest }}"
+    mode: "0644"
+    checksum: "sha256:{{ btb_rhcos_sha.stdout }}"

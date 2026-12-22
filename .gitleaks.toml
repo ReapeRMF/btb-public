@@ -1,0 +1,9 @@
+title = "build-the-builder"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public Red Hat release key 2 fingerprint. It is not a credential."
+regexTarget = "line"
+regexes = ['''567E347AD0044ADE55BA8A5F199E2F91FD431D51''']

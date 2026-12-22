@@ -1,0 +1,224 @@
+---
+# Partition the named whole disk and copy the stage onto it.
+# The operator passes the device path, for example /dev/sdb.
+# The disk that holds / is refused before any question.
+# The play then warns that the disk will be erased and waits for yes.
+# extra_refused_serials, when a checkout sets it, is refused too.
+# One root command writes the disk, links the DVD repositories, and unmounts.
+# scripts/as-root.sh uses sudo when that works, otherwise one pkexec prompt.
+
+- name: Resolve the auth file and vault the drive copy
+  ansible.builtin.include_tasks: resolve_auth.yml
+
+- name: Require an explicit write and a target device
+  ansible.builtin.assert:
+    that:
+      - btb_write_disk | default(false) | bool
+      - target_device is defined
+      - target_device | length > 0
+    fail_msg: >-
+      Refusing to partition. Pass -e btb_write_disk=true
+      -e target_device=/dev/sdX. The disk that holds / is refused.
+
+- name: Resolve the named device
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os, sys
+        name = sys.argv[1]
+        if not name.startswith("/"):
+            name = "/dev/" + name
+        path = os.path.realpath(name)
+        if not os.path.exists(path):
+            sys.exit(name + " does not exist")
+        print(path)
+      - "{{ target_device }}"
+  register: btb_resolved_device
+  changed_when: false
+  check_mode: false
+
+- name: Read the named device
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - -d
+      - -J
+      - -o
+      - NAME,SERIAL,TRAN,MODEL,SIZE,TYPE
+      - "{{ btb_resolved_device.stdout | trim }}"
+  register: btb_device_json
+  changed_when: false
+  check_mode: false
+
+- name: Remember the device
+  ansible.builtin.set_fact:
+    btb_device: "{{ btb_resolved_device.stdout | trim }}"
+    btb_target: "{{ (btb_device_json.stdout | from_json).blockdevices[0] }}"
+
+- name: Stop unless the path is one whole disk
+  ansible.builtin.assert:
+    that:
+      - btb_target.type == 'disk'
+    fail_msg: >-
+      {{ btb_device }} is a {{ btb_target.type }}, not a whole disk.
+      Name the disk, for example /dev/sdb. The disk was not changed.
+
+- name: Remember the serial when the disk has one
+  ansible.builtin.set_fact:
+    btb_serial: "{{ btb_target.serial | default('-', true) }}"
+
+- name: Refuse a serial on the local list
+  ansible.builtin.assert:
+    that:
+      - btb_serial == '-' or btb_serial not in (extra_refused_serials | default([]))
+    fail_msg: >-
+      Refusing to partition {{ btb_device }}.
+      Its serial is in extra_refused_serials. The disk was not changed.
+
+- name: Refuse the disk the machine is running from
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/system-disk.sh"
+      - --check
+      - "{{ btb_device }}"
+      - "{{ btb_serial }}"
+  changed_when: false
+  check_mode: false
+
+- name: Require the RHEL Binary DVD
+  ansible.builtin.stat:
+    path: "{{ rhel_dvd_file }}"
+  register: btb_rhel_dvd
+
+- name: Stop when the DVD image is missing
+  ansible.builtin.assert:
+    that:
+      - btb_rhel_dvd.stat.exists
+      - btb_rhel_dvd.stat.isreg
+      - btb_rhel_dvd.stat.size > 0
+    fail_msg: >-
+      {{ rhel_dvd_file }} is not a RHEL Binary DVD.
+      Pass -e rhel_dvd_path=PATH or set RHEL_DVD.
+      The default is the catalog filename beside this repo.
+
+- name: Create the stage directory
+  ansible.builtin.file:
+    path: "{{ drive_stage }}"
+    state: directory
+    mode: "0755"
+
+- name: Read staged archives through to the end
+  ansible.builtin.include_tasks: check_archives.yml
+
+- name: Record every downloaded collection for the offline install
+  ansible.builtin.include_tasks: collection_requirements.yml
+
+# Audit #14: the releases come from pins/versions.yml, the file fetch
+# resolves. --pinned-releases reads it without the network.
+- name: Read the pinned OpenShift releases for the imageset check
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/versions.py"
+      - --pinned-releases
+  register: btb_assemble_versions
+  changed_when: false
+  check_mode: false
+
+- name: Remember the pinned releases
+  ansible.builtin.set_fact:
+    btb_assemble_releases: "{{ btb_assemble_versions.stdout | from_json }}"
+
+# payload/ks.cfg copies imageset/<btb_kickstart_imageset_version> only.
+# A different release needs a kickstart change, which needs the maintainer's OK.
+- name: Require the release the kickstart copies
+  ansible.builtin.assert:
+    that:
+      - btb_kickstart_imageset_version in btb_assemble_releases
+    fail_msg: >-
+      payload/ks.cfg copies imageset/{{ btb_kickstart_imageset_version }}/mirror_000001.tar,
+      but pins/versions.yml resolves {{ btb_assemble_releases | join(', ') }}.
+      Pin {{ btb_kickstart_imageset_version }} or change the kickstart first.
+      The disk was not changed.
+
+- name: Check the staged imageset archive for each release
+  ansible.builtin.stat:
+    path: "{{ drive_stage }}/imageset/{{ item }}/mirror_000001.tar"
+    get_checksum: false
+  loop: "{{ btb_assemble_releases }}"
+  register: btb_imageset_tar
+
+- name: Require the staged imageset archive before the disk is erased
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists | default(false)
+      - item.stat.isreg | default(false)
+      - item.stat.size | default(0) | int > 0
+    fail_msg: >-
+      {{ drive_stage }}/imageset/{{ item.item }}/mirror_000001.tar is not staged.
+      The disk was not changed.
+  loop: "{{ btb_imageset_tar.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Warn that the named disk will be erased
+  ansible.builtin.pause:
+    prompt: |
+      This will erase {{ btb_device }}.
+
+        Model: {{ btb_target.model | default('', true) }}
+        Size: {{ btb_target.size }}
+        Transport: {{ btb_target.tran | default('', true) }}
+        Serial: {{ btb_target.serial | default('', true) }}
+
+      All data on this disk will be erased.
+      Type yes to continue.
+
+      Root is requested once after this answer. The script then checks
+      the secrets and that the stage fits, and asks for the shared
+      password twice on this terminal before the disk is erased.
+      Progress is written to {{ btb_root }}/cache/assemble.log.
+  register: btb_confirm
+
+- name: Stop when erasure was not confirmed
+  ansible.builtin.assert:
+    that:
+      - (btb_confirm.user_input | default('') | trim) == 'yes'
+    fail_msg: >-
+      Erasure of {{ btb_device }} was not confirmed.
+      The disk was not changed.
+
+- name: Read the target serial again before the write
+  ansible.builtin.command: lsblk -d -n -o SERIAL {{ btb_device }}
+  register: btb_serial_before_write
+  changed_when: false
+  check_mode: false
+
+- name: Stop if the device node changed before the write
+  ansible.builtin.assert:
+    that:
+      - (btb_serial_before_write.stdout | trim | default('-', true)) == btb_serial
+    fail_msg: >-
+      {{ btb_device }} serial is {{ btb_serial_before_write.stdout | trim }},
+      not {{ btb_serial }}. The disk was not changed.
+
+- name: Partition, format, install boot files, and copy the stage
+  ansible.builtin.command:
+    argv:
+      - /bin/bash
+      - "{{ btb_root }}/scripts/as-root.sh"
+      - /bin/bash
+      - "{{ btb_root }}/scripts/assemble-drive.sh"
+      - "{{ btb_device }}"
+      - "{{ drive_stage }}"
+      - "{{ btb_root }}"
+  environment:
+    RHEL_DVD: "{{ rhel_dvd_file }}"
+    BTB_CONFIRM: "yes"
+    BTB_REFUSED_SERIALS: "{{ extra_refused_serials | default([]) | join(' ') }}"
+    BTB_PROGRESS_LOG: "{{ btb_root }}/cache/assemble.log"
+  register: btb_assemble
+  changed_when: btb_assemble.rc == 0

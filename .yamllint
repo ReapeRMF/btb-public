@@ -1,0 +1,25 @@
+---
+# Line length is 120. document-start is off because plays and defaults
+# in this tree omit the opening ---. The baked edge vars file is site
+# data moved in from the old profile tree. It stays byte-identical, so
+# it is not linted and is not reformatted.
+extends: default
+
+ignore: |
+  collections/edge_host/group_vars/all/edge_vars.yaml
+
+rules:
+  line-length:
+    max: 120
+  document-start: disable
+  truthy:
+    check-keys: false
+  comments:
+    require-starting-space: true
+    min-spaces-from-content: 1
+  comments-indentation: false
+  braces:
+    max-spaces-inside: 1
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true

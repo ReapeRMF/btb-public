@@ -1,0 +1,139 @@
+---
+# Boot one node: insert the ISO (eject other media first), one-time CD
+# boot, then power on (node off) or ForceRestart (node on). Every uri task
+# carries the shared iLO password, so all are no_log; the asserts after
+# them print the node and HTTP status only.
+
+- name: Find the CD/DVD slot
+  ansible.builtin.include_tasks: find_cd.yml
+
+- name: Work out the media change for {{ _ocp_cluster_node_boot_node.name }}
+  ansible.builtin.set_fact:
+    _ocp_cluster_node_boot_has_iso: >-
+      {{ (_ocp_cluster_node_boot_cd.Inserted | default(false) | bool)
+         and (_ocp_cluster_node_boot_cd.Image | default('')) == ocp_cluster_node_boot_iso_url }}
+    _ocp_cluster_node_boot_has_other: >-
+      {{ (_ocp_cluster_node_boot_cd.Inserted | default(false) | bool)
+         and (_ocp_cluster_node_boot_cd.Image | default('')) != ocp_cluster_node_boot_iso_url }}
+    _ocp_cluster_node_boot_base: "https://{{ _ocp_cluster_node_boot_node.bmc_address }}"
+
+- name: Report what --check would change on {{ _ocp_cluster_node_boot_node.name }}
+  ansible.builtin.debug:
+    msg: >-
+      Would {{ 'eject the current media, ' if _ocp_cluster_node_boot_has_other | bool else '' }}
+      {{ 'insert ' ~ ocp_cluster_node_boot_iso_url ~ ', ' if not (_ocp_cluster_node_boot_has_iso | bool) else '' }}
+      set a one-time CD boot and reset the node.
+  changed_when: true
+  when: ansible_check_mode
+
+- name: Change the media and boot {{ _ocp_cluster_node_boot_node.name }}
+  when: not ansible_check_mode
+  block:
+    - name: Eject other media from {{ _ocp_cluster_node_boot_node.name }}
+      ansible.builtin.uri:
+        url: "{{ _ocp_cluster_node_boot_eject_url }}"
+        method: POST
+        body_format: json
+        body: {}
+        url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+        url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+        ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+        status_code: [200, 202, 204]
+      changed_when: true
+      when: _ocp_cluster_node_boot_has_other | bool
+      no_log: true
+
+    - name: Insert the agent ISO on {{ _ocp_cluster_node_boot_node.name }}
+      ansible.builtin.uri:
+        url: "{{ _ocp_cluster_node_boot_insert_url }}"
+        method: POST
+        body_format: json
+        body:
+          Image: "{{ ocp_cluster_node_boot_iso_url }}"
+        url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+        url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+        ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+        status_code: [200, 202, 204]
+      changed_when: true
+      when: not (_ocp_cluster_node_boot_has_iso | bool)
+      no_log: true
+
+    - name: Set a one-time CD boot on {{ _ocp_cluster_node_boot_node.name }}
+      ansible.builtin.uri:
+        url: "{{ _ocp_cluster_node_boot_base }}{{ _ocp_cluster_node_boot_system_path }}"
+        method: PATCH
+        body_format: json
+        body:
+          Boot:
+            BootSourceOverrideTarget: Cd
+            BootSourceOverrideEnabled: Once
+        url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+        url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+        ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+        status_code: [200, 202, 204]
+      changed_when: true
+      no_log: true
+
+    - name: Read the power state of {{ _ocp_cluster_node_boot_node.name }}
+      ansible.builtin.uri:
+        url: "{{ _ocp_cluster_node_boot_base }}{{ _ocp_cluster_node_boot_system_path }}"
+        method: GET
+        url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+        url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+        ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+      register: _ocp_cluster_node_boot_system
+      no_log: true
+
+    - name: Power on or restart {{ _ocp_cluster_node_boot_node.name }}
+      ansible.builtin.uri:
+        url: "{{ _ocp_cluster_node_boot_base }}{{ _ocp_cluster_node_boot_system_path }}/Actions/ComputerSystem.Reset"
+        method: POST
+        body_format: json
+        body:
+          ResetType: >-
+            {{ 'ForceRestart' if _ocp_cluster_node_boot_system.json.PowerState | default('Off') == 'On' else 'On' }}
+        url_username: "{{ ocp_cluster_node_boot_bmc_username }}"
+        url_password: "{{ ocp_cluster_node_boot_bmc_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ ocp_cluster_node_boot_validate_certs }}"
+        ca_path: "{{ ocp_cluster_node_boot_ca_path | default(omit, true) }}"
+        status_code: [200, 202, 204]
+      changed_when: true
+      no_log: true
+
+    # Per node, so a later node's failure never reboots this one again.
+    - name: Update the boot stamp for {{ _ocp_cluster_node_boot_node.name }}
+      ansible.builtin.set_fact:
+        _ocp_cluster_node_boot_booted: >-
+          {{ _ocp_cluster_node_boot_booted
+             | combine({_ocp_cluster_node_boot_node.name: _ocp_cluster_node_boot_iso_sum}) }}
+
+    - name: Write the boot stamp
+      ansible.builtin.copy:
+        content: "{{ _stamp | to_nice_json }}\n"
+        dest: "{{ ocp_cluster_node_boot_install_dir }}/.btb-nodes-booted.json"
+        mode: "0644"
+      vars:
+        _stamp:
+          nodes: "{{ _ocp_cluster_node_boot_booted }}"
+
+  rescue:
+    - name: Stop with the node that failed
+      ansible.builtin.fail:
+        msg: >-
+          {{ _ocp_cluster_node_boot_node.name }}
+          ({{ _ocp_cluster_node_boot_node.bmc_address }}): the Redfish call
+          "{{ ansible_failed_task.name }}" failed. The response is hidden
+          because the request carries the iLO password; check the iLO
+          event log, or repeat the call with curl from the edge host. A TLS
+          or certificate error means the iLO certificate is not trusted: set
+          ocp_cluster_node_boot_ca_path to the iLO CA (README
+          "Troubleshooting").

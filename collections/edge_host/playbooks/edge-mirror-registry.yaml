@@ -1,0 +1,819 @@
+- name: Configure the edge mirror registry
+  hosts: edge_mirror_registry
+  become: true
+
+  # Edge vars and network defaults load from group_vars. When the
+  # configurator fallback exists it is loaded next, then the baked edge
+  # vars are loaded again so they win on a shared key. That is the old
+  # vars_files order: global_vars, then edge_vars.
+  pre_tasks:
+    - name: Load configurator fallback vars when that tree was extracted
+      ansible.builtin.include_vars:
+        file: "{{ global_vars_file }}"
+      when: global_vars_file is defined and (global_vars_file | length > 0) and (global_vars_file is file)
+
+    - name: Reapply baked edge vars over the configurator fallback
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir | dirname }}/group_vars/all/edge_vars.yaml"
+      when: ((playbook_dir | dirname) ~ '/group_vars/all/edge_vars.yaml') is file
+
+    # Optional extra hardening roles: when custom_site_role_enabled is true but
+    # roles/extra_roles is not installed, stop early with a message that says
+    # what to do. Look where Ansible looks for roles: roles/ next to the
+    # playbook (Semaphore bundle layout), the configured roles_path, and the
+    # playbook directory. Runs on the controller, where roles are loaded from.
+    - name: Look for the optional extra hardening roles
+      ansible.builtin.stat:
+        path: "{{ item }}/extra_roles"
+      loop: >-
+        {{ ([playbook_dir ~ '/roles']
+            + (lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH') | list)
+            + [playbook_dir]) | unique | list }}
+      register: _custom_site_role_check
+      delegate_to: localhost
+      become: false
+      run_once: true
+      check_mode: false
+      when: custom_site_role_enabled | default(false) | bool
+
+    - name: Require the optional extra hardening roles when custom_site_role_enabled is true
+      ansible.builtin.assert:
+        that:
+          - >-
+            _custom_site_role_check.results | default([])
+            | selectattr('stat.isdir', 'defined')
+            | selectattr('stat.isdir') | list | length > 0
+        fail_msg: >-
+          custom_site_role_enabled is true, but the optional extra hardening roles are
+          not installed under roles/extra_roles. Install them (for example from
+          the site overlay's roles/ directory, $BTB_SITE_DIR/roles/extra_roles),
+          or set custom_site_role_enabled: false.
+        success_msg: The optional extra hardening roles are installed.
+      delegate_to: localhost
+      become: false
+      run_once: true
+      when: custom_site_role_enabled | default(false) | bool
+
+    # Optional extra OS hardening: runs only when custom_site_role_enabled is true
+    # (default false). include_role resolves at run time, after group_vars,
+    # host_vars, and the site overlay load, so the flag works without -e. A
+    # skipped include_role never loads its role, so the play also runs when
+    # the optional roles are not installed. tags: always keeps --tags and
+    # --skip-tags working as for the old static roles: entries; public: true
+    # exposes the role defaults to later tasks, as roles: did.
+    - name: Apply optional extra hardening role extra_roles/rhel9/{{ item }}
+      ansible.builtin.include_role:
+        name: extra_roles/rhel9/{{ item }}
+        public: true
+      loop:
+        - AC
+        - AU
+        - CM
+        - IA
+        - MA
+        - SC
+        - SI
+      loop_control:
+        label: "{{ item }}"
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - always
+
+  # Apply service configuration roles
+  tasks:
+    - name: Load the shared password
+      ansible.builtin.set_fact:
+        _edge_shared_password: "{{ lookup('ansible.builtin.pipe', '/usr/local/sbin/site-vault-id') }}"
+      no_log: true
+
+    - name: Give each role its own password input
+      ansible.builtin.set_fact:
+        _ocp_infra_mariadb_root_password: >-
+          {{ _mariadb_root_password if _mariadb_root_password is defined
+          else _edge_shared_password }}
+        _ocp_infra_semaphore_admin_password: >-
+          {{ _semaphore_admin_password if _semaphore_admin_password is defined
+          else _edge_shared_password }}
+        _ocp_infra_semaphore_mariadb_password: >-
+          {{ _semaphore_mariadb_password if _semaphore_mariadb_password is defined
+          else _edge_shared_password }}
+        _ocp_imageset_quay_admin_password: >-
+          {{ _quay_admin_password if _quay_admin_password is defined
+          else _edge_shared_password }}
+        _ocp_imageset_quay_db_password: >-
+          {{ _quay_db_password if _quay_db_password is defined
+          else _edge_shared_password }}
+        _ocp_imageset_quay_db_admin_password: >-
+          {{ _quay_db_admin_password if _quay_db_admin_password is defined
+          else _edge_shared_password }}
+        _ocp_imageset_quay_redis_password: >-
+          {{ _quay_redis_password if _quay_redis_password is defined
+          else _edge_shared_password }}
+        _ocp_imageset_clair_db_password: >-
+          {{ _clair_db_password if _clair_db_password is defined
+          else _edge_shared_password }}
+        _ocp_imageset_clair_db_admin_password: >-
+          {{ _clair_db_admin_password if _clair_db_admin_password is defined
+          else _edge_shared_password }}
+        _ocp_infra_edge_mirror_registry_password: >-
+          {{ _edge_mirror_registry_password if _edge_mirror_registry_password is defined
+          else _edge_shared_password }}
+      no_log: true
+
+    - name: Derive the Semaphore access-key encryption secret
+      ansible.builtin.set_fact:
+        _semaphore_access_key_encryption: "{{ lookup('ansible.builtin.pipe', '/usr/local/sbin/site-vault-id | python3 /usr/local/sbin/edge_secret.py derive-access-key --salt-file /etc/semaphore/access-key.salt' + (' --check' if ansible_check_mode else '')) }}"  # yamllint disable-line rule:line-length
+      no_log: true
+      when: semaphore_enabled | bool
+
+    - name: Apply ocp_infra_edge_mirror_registry role
+      ansible.builtin.include_role:
+        name: ocp_infra_edge_mirror_registry
+      vars:
+        # Pull from the global_vars_file and set the ocp_infra_edge_mirror_registry role variables
+        ocp_infra_edge_mirror_registry_network_address: >-
+          {{ edge_mirror_registry_network_address if edge_mirror_registry_network_address is defined
+          else network.address }}
+        ocp_infra_edge_mirror_registry_netmask: >-
+          {{ edge_mirror_registry_netmask if edge_mirror_registry_netmask is defined
+          else network.subnet_mask }}
+        ocp_infra_edge_mirror_registry_network_gateway: >-
+          {{ edge_mirror_registry_network_gateway if edge_mirror_registry_network_gateway is defined
+          else (network.address ~ '.' ~ network.gateway_ipv4_ip) }}
+        ocp_infra_edge_mirror_registry_network_dns1: >-
+          {{ edge_mirror_registry_network_dns1 if edge_mirror_registry_network_dns1 is defined
+          else (network.address ~ '.' ~ network.dns1_ipv4_ip) }}
+        ocp_infra_edge_mirror_registry_network_dns2: >-
+          {{ edge_mirror_registry_network_dns2 if edge_mirror_registry_network_dns2 is defined
+          else (network.address ~ '.' ~ network.dns2_ipv4_ip) }}
+        ocp_infra_edge_mirror_registry_domain_name: >-
+          {{ edge_mirror_registry_domain_name if edge_mirror_registry_domain_name is defined
+          else network.domain_name }}
+        ocp_infra_edge_mirror_registry_ocp_config_staging_root_dir: >-
+          {{ edge_mirror_registry_ocp_config_staging_root_dir if edge_mirror_registry_ocp_config_staging_root_dir is
+          defined
+          else config_root_path }}
+
+        # Pull from the edge_vars_file and set the ocp_infra_edge_mirror_registry role variables
+        ocp_infra_edge_mirror_registry_ethernet_connection: >-
+          {{ edge_mirror_registry_ethernet_connection if edge_mirror_registry_ethernet_connection is defined
+          else (connections[0].name) }}
+        ocp_infra_edge_mirror_registry_ethernet_interface: >-
+          {{ edge_mirror_registry_ethernet_interface if edge_mirror_registry_ethernet_interface is defined
+          else (connections[0].interface) }}
+        ocp_infra_edge_mirror_registry_vlan_id: >-
+          {{ edge_mirror_registry_vlan_id if edge_mirror_registry_vlan_id is defined
+          else (network.hosts.edge_mirror_registry.vlan_id | default('')) }}
+        ocp_infra_edge_mirror_registry_server_hostname: >-
+          {{ edge_mirror_registry_server_hostname if edge_mirror_registry_server_hostname is defined
+          else hostname }}
+        ocp_infra_edge_mirror_registry_server_fqdn: >-
+          {{ edge_mirror_registry_server_fqdn if edge_mirror_registry_server_fqdn is defined
+          else (hostname ~ '.' ~ network.domain_name) }}
+        ocp_infra_edge_mirror_registry_server_ip: >-
+          {{ edge_mirror_registry_server_ip if edge_mirror_registry_server_ip is defined
+          else (network.address ~ '.' ~ network.hosts.edge_mirror_registry.ipv4_ip) }}
+        ocp_infra_edge_mirror_registry_semaphore_backup_dir: >-
+          {{ edge_semaphore_backup_dir if edge_semaphore_backup_dir is defined
+          else applications.semaphore.backup_dir }}
+        ocp_infra_edge_mirror_registry_semaphore_backup_filename: >-
+          {{ edge_semaphore_backup_filename if edge_semaphore_backup_filename is defined
+          else applications.semaphore.backup_filename }}
+      tags:
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply extra_roles/apache_HTTPd prelim role
+      ansible.builtin.include_role:
+        name: extra_roles/apache_HTTPd/_prelim
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - extra_roles
+        - extra_roles
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply extra_roles/apache_HTTPd AC role
+      ansible.builtin.include_role:
+        name: extra_roles/apache_HTTPd/AC
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - extra_roles
+        - extra_roles
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply extra_roles/apache_HTTPd AU role
+      ansible.builtin.include_role:
+        name: extra_roles/apache_HTTPd/AU
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - extra_roles
+        - extra_roles
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply extra_roles/apache_HTTPd CM role
+      ansible.builtin.include_role:
+        name: extra_roles/apache_HTTPd/CM
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - extra_roles
+        - extra_roles
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply extra_roles/apache_HTTPd IA role
+      ansible.builtin.include_role:
+        name: extra_roles/apache_HTTPd/CM
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - extra_roles
+        - extra_roles
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply extra_roles/apache_HTTPd SC role
+      ansible.builtin.include_role:
+        name: extra_roles/apache_HTTPd/SC
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - extra_roles
+        - extra_roles
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply extra_roles/apache_HTTPd SI role
+      ansible.builtin.include_role:
+        name: extra_roles/apache_HTTPd/SI
+      when: custom_site_role_enabled | default(false) | bool
+      tags:
+        - extra_roles
+        - extra_roles
+        - Infrastructure
+        - infrastructure
+
+    - name: Apply ocp_infra_mariadb role
+      ansible.builtin.include_role:
+        name: ocp_infra_mariadb
+      vars:
+        ocp_infra_mariadb_root_password: >-
+          {{ mariadb_root_password if mariadb_root_password is defined
+          else databases.mariadb.root_password }}
+      when:
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - MariaDB
+        - mariadb
+      no_log: true
+
+    - name: Apply extra_roles/mariadb prelim role
+      ansible.builtin.include_role:
+        name: extra_roles/mariadb/_prelim
+      when:
+        - custom_site_role_enabled | default(false) | bool
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - extra_roles
+        - extra_roles
+        - MariaDB
+        - mariadb
+
+    - name: Apply extra_roles/mariadb AC role
+      ansible.builtin.include_role:
+        name: extra_roles/mariadb/AC
+      when:
+        - custom_site_role_enabled | default(false) | bool
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - extra_roles
+        - extra_roles
+        - MariaDB
+        - mariadb
+
+    - name: Apply extra_roles/mariadb AU role
+      ansible.builtin.include_role:
+        name: extra_roles/mariadb/AU
+      when:
+        - custom_site_role_enabled | default(false) | bool
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - extra_roles
+        - extra_roles
+        - MariaDB
+        - mariadb
+
+    - name: Apply extra_roles/mariadb CM role
+      ansible.builtin.include_role:
+        name: extra_roles/mariadb/CM
+      when:
+        - custom_site_role_enabled | default(false) | bool
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - extra_roles
+        - extra_roles
+        - MariaDB
+        - mariadb
+
+    - name: Apply extra_roles/mariadb IA role
+      ansible.builtin.include_role:
+        name: extra_roles/mariadb/IA
+      when:
+        - custom_site_role_enabled | default(false) | bool
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - extra_roles
+        - extra_roles
+        - MariaDB
+        - mariadb
+
+    - name: Apply extra_roles/mariadb SA role
+      ansible.builtin.include_role:
+        name: extra_roles/mariadb/SA
+      when:
+        - custom_site_role_enabled | default(false) | bool
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - extra_roles
+        - extra_roles
+        - MariaDB
+        - mariadb
+
+    - name: Apply extra_roles/mariadb SC role
+      ansible.builtin.include_role:
+        name: extra_roles/mariadb/SC
+      when:
+        - custom_site_role_enabled | default(false) | bool
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - extra_roles
+        - extra_roles
+        - MariaDB
+        - mariadb
+
+    - name: Apply extra_roles/mariadb SI role
+      ansible.builtin.include_role:
+        name: extra_roles/mariadb/SI
+      when:
+        - custom_site_role_enabled | default(false) | bool
+        - semaphore_enabled | bool
+        - databases.mariadb is defined
+        - databases.mariadb is mapping
+      tags:
+        - extra_roles
+        - extra_roles
+        - MariaDB
+        - mariadb
+
+    - name: Apply ocp_infra_semaphore role
+      ansible.builtin.include_role:
+        name: ocp_infra_semaphore
+      vars:
+        ocp_infra_semaphore_download_url: >-
+          {{ semaphore_download_url if semaphore_download_url is defined
+          else applications.semaphore.download_url }}
+        ocp_infra_semaphore_service_user_name: >-
+          {{ semaphore_service_user_name if semaphore_service_user_name is defined
+          else applications.semaphore.service_username }}
+        ocp_infra_semaphore_service_user_password: >-
+          {{ semaphore_service_user_password if semaphore_service_user_password is defined
+          else applications.semaphore.service_password }}
+        ocp_infra_semaphore_config_file_dir: >-
+          {{ semaphore_config_file_dir if semaphore_config_file_dir is defined
+          else applications.semaphore.config_dir }}
+        ocp_infra_semaphore_config_file_name: >-
+          {{ semaphore_config_file_name if semaphore_config_file_name is defined
+          else applications.semaphore.config_filename }}
+        ocp_infra_semaphore_systemd_service_name: >-
+          {{ semaphore_systemd_service_name if semaphore_systemd_service_name is defined
+          else applications.semaphore.systemd_service }}
+        ocp_infra_semaphore_port: >-
+          {{ semaphore_port if semaphore_port is defined
+          else applications.semaphore.port.number }}
+        ocp_infra_semaphore_url: >-
+          {{ semaphore_url if semaphore_url is defined
+          else applications.semaphore.url }}
+        ocp_infra_semaphore_restore_backup: >-
+          {{ semaphore_restore_backup if semaphore_restore_backup is defined
+          else applications.semaphore.restore_backup }}
+        ocp_infra_semaphore_backup_dir: >-
+          {{ semaphore_backup_dir if semaphore_backup_dir is defined
+          else applications.semaphore.backup_dir }}
+        ocp_infra_semaphore_backup_filename: >-
+          {{ semaphore_backup_filename if semaphore_backup_filename is defined
+          else applications.semaphore.backup_filename }}
+        ocp_infra_semaphore_project_name: >-
+          {{ semaphore_project_name if semaphore_project_name is defined
+          else applications.semaphore.project_name }}
+        ocp_infra_semaphore_admin_user_name: >-
+          {{ semaphore_admin_user_name if semaphore_admin_user_name is defined
+          else applications.semaphore.users.admin.username }}
+        ocp_infra_semaphore_admin_user_email: >-
+          {{ semaphore_admin_user_email if semaphore_admin_user_email is defined
+          else 'admin@localhost.localdomain' }}
+        ocp_infra_semaphore_admin_user_password: >-
+          {{ semaphore_admin_user_password if semaphore_admin_user_password is defined
+          else _ocp_infra_semaphore_admin_password }}
+        ocp_infra_semaphore_access_key_encryption: >-
+          {{ semaphore_access_key_encryption if semaphore_access_key_encryption is defined
+          else _semaphore_access_key_encryption }}
+      when:
+        - semaphore_enabled | bool
+        - applications.semaphore is defined
+        - applications.semaphore is mapping
+      tags:
+        - Semaphore
+        - semaphore
+      no_log: true
+
+    - name: Apply ocp_infra_dns role
+      ansible.builtin.include_role:
+        name: ocp_infra_dns
+      vars:
+        _ocp_infra_dns_allow_query: >-
+          {{ _dns_allow_query if _dns_allow_query is defined
+          else services.dns.allow_query }}
+        _ocp_infra_dns_forwarders: >-
+          {{ _dns_forwarders if _dns_forwarders is defined
+          else services.dns.forwarders }}
+        _ocp_infra_dns_zones: >-
+          {{ _dns_zones if _dns_zones is defined
+          else services.dns.zones }}
+        _ocp_infra_dns_server_ip: >-
+          {{ _dns_server_ip if _dns_server_ip is defined
+          else services.dns.server_ip }}
+        _ocp_infra_dns_runtime_user: >-
+          {{ _dns_runtime_user if _dns_runtime_user is defined
+          else 'named' }}
+        _ocp_infra_dns_runtime_uid: >-
+          {{ _dns_runtime_uid if _dns_runtime_uid is defined
+          else '25' }}
+        _ocp_infra_dns_runtime_home: >-
+          {{ _dns_runtime_home if _dns_runtime_home is defined
+          else '/var/lib/edge-named' }}
+      when:
+        - services.dns is defined
+        - services.dns is mapping
+      tags:
+        - DNS
+        - dns
+
+    # DHCP and TFTP exist only for hardware discovery. With the
+    # collector off, stop a unit left from an earlier run and leave
+    # its config file in place. The fallback is static inventory.
+    - name: Stop and disable DHCP and TFTP when hardware discovery is off
+      when: not (hw_collector_enabled | bool)
+      ansible.builtin.include_tasks: tasks/stop-pxe-services.yaml
+      tags:
+        - DHCP
+        - dhcp
+        - TFTP
+        - tftp
+
+    - name: Apply ocp_infra_isc_dhcpd role
+      ansible.builtin.include_role:
+        name: ocp_infra_isc_dhcpd
+      vars:
+        isc_dhcpd_subnet: "{{ item.address }}"
+        isc_dhcpd_netmask: "{{ item.netmask }}"
+        isc_dhcpd_start_ip: "{{ item.range_start }}"
+        isc_dhcpd_end_ip: "{{ item.range_end }}"
+        isc_dhcpd_network_gateway: "{{ item.gateway }}"
+        isc_dhcpd_domain_name: "{{ item.domain }}"
+        isc_dhcpd_dns1: "{{ item.dns1 }}"
+        isc_dhcpd_ntp: "{{ item.ntp }}"
+        isc_dhcpd_pxe_next_server: "{{ item.pxe_next_server }}"
+        isc_dhcpd_hosts: "{{ item.hosts }}"
+        isc_dhcpd_vlan_id: "{{ (item.vlan_id is defined) | ternary(item.vlan_id, '') }}"
+        isc_dhcpd_interface: "{{ (connections | selectattr('ipv4_ip', 'defined') | map(attribute='name') | list | first) }}"  # yamllint disable-line rule:line-length
+      loop: "{{ services.dhcp.subnets | default([]) }}"
+      when:
+        - hw_collector_enabled | bool
+        - services.dhcp is defined
+        - services.dhcp is mapping
+      tags:
+        - DHCP
+        - dhcp
+
+    # PXE clients fetch ipxe.efi or ipxe.pxe from next-server, then
+    # the iPXE script over HTTP. The container uses the host network
+    # and UDP 69, same path the Lexar tftp service listens on. The
+    # image is loaded by kickstart.
+    - name: Apply ocp_infra_tftp role
+      ansible.builtin.include_role:
+        name: ocp_infra_tftp
+      vars:
+        tftp_listen_address: "{{ (services.dhcp.subnets | first).pxe_next_server }}:69"
+      when:
+        - hw_collector_enabled | bool
+        - services.dhcp is defined
+        - services.dhcp is mapping
+        - services.dhcp.subnets | default([]) | length > 0
+      tags:
+        - TFTP
+        - tftp
+
+    - name: Enable and start the TFTP service
+      ansible.builtin.systemd_service:
+        name: tftp
+        enabled: true
+        state: started
+        daemon_reload: true
+      when:
+        - hw_collector_enabled | bool
+        - services.dhcp is defined
+        - services.dhcp is mapping
+        - services.dhcp.subnets | default([]) | length > 0
+      tags:
+        - TFTP
+        - tftp
+
+    - name: Apply ocp_cluster_clients_oc role for OC client(s)
+      ansible.builtin.include_role:
+        name: ocp_cluster_clients_oc
+      vars:
+        ocp_cluster_clients_oc_binary_version: "{{ ocp_clients_oc_binary_version if ocp_clients_oc_binary_version is defined else item.version }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_clients_oc_binary_download_url: "{{ ocp_clients_oc_binary_download_url if ocp_clients_oc_binary_download_url is defined else item.download_url }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_clients_oc_binary_stage_dir: "{{ ocp_clients_oc_binary_stage_dir if ocp_clients_oc_binary_stage_dir is defined else item.stage_dir }}"  # yamllint disable-line rule:line-length
+      # Loop through the array of OC clients defined in the edge_vars_file
+      loop: "{{ ocp_tools.oc | default([]) }}"
+      tags:
+        - OC_Clients
+        - oc_clients
+
+    - name: Apply ocp_cluster_clients_oc_mirror role for OC mirror plugin(s)
+      ansible.builtin.include_role:
+        name: ocp_cluster_clients_oc_mirror
+      vars:
+        ocp_cluster_clients_oc_mirror_version: "{{ item.version }}"
+        ocp_cluster_clients_oc_mirror_binary_download_url: "{{ ocp_clients_oc_mirror_binary_download_url if ocp_clients_oc_mirror_binary_download_url is defined else item.download_url }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_clients_oc_mirror_binary_stage_dir: "{{ ocp_clients_oc_mirror_binary_stage_dir if ocp_clients_oc_mirror_binary_stage_dir is defined else item.stage_dir }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_clients_oc_mirror_workspace_dir: "{{ ocp_clients_oc_mirror_workspace_dir if ocp_clients_oc_mirror_workspace_dir is defined else item.workspace_dir }}"  # yamllint disable-line rule:line-length
+      # Loop through the array of OC mirror plugins defined in the edge_vars_file
+      loop: "{{ ocp_tools.oc_mirror | default([]) }}"
+      tags:
+        - OC_Mirror
+        - oc_mirror
+
+    - name: Apply ocp_infra_container_image role
+      ansible.builtin.include_role:
+        name: ocp_infra_container_image
+      vars:
+        # Pull from the edge_vars file and set ocp_infra_container_image role variables
+        ocp_infra_container_image_images: >-
+          {{ container_image_images if container_image_images is defined
+          else container_images }}
+      when:
+        - container_images is defined
+        - container_images | length > 0
+      tags:
+        - Container_Images
+        - container_images
+
+    - name: Apply ocp_infra_pki role for pkis
+      ansible.builtin.include_role:
+        name: ocp_infra_pki
+      vars:
+        ocp_infra_pki_key_staging_dir: >-
+          {{ pki_key_staging_dir if pki_key_staging_dir is defined
+          else item.private_key.stage_dir }}
+        ocp_infra_pki_key_filename: >-
+          {{ pki_key_filename if pki_key_filename is defined
+          else item.private_key.name }}
+        ocp_infra_pki_key_type: >-
+          {{ pki_key_type if pki_key_type is defined
+          else item.private_key.type }}
+        ocp_infra_pki_key_size: >-
+          {{ pki_key_size if pki_key_size is defined
+          else item.private_key.size }}
+        ocp_infra_pki_key_owner: >-
+          {{ pki_key_owner if pki_key_owner is defined
+          else item.private_key.owner }}
+        ocp_infra_pki_key_group: >-
+          {{ pki_key_group if pki_key_group is defined
+          else item.private_key.group }}
+        ocp_infra_pki_key_mode: >-
+          {{ pki_key_mode if pki_key_mode is defined
+          else item.private_key.mode }}
+        ocp_infra_pki_key_generate: >-
+          {{ pki_key_generate if pki_key_generate is defined
+          else item.private_key.generate }}
+        ocp_infra_pki_csr_staging_dir: >-
+          {{ pki_csr_staging_dir if pki_csr_staging_dir is defined
+          else item.csr.stage_dir }}
+        ocp_infra_pki_csr_filename: >-
+          {{ pki_csr_filename if pki_csr_filename is defined
+          else item.csr.filename }}
+        ocp_infra_pki_csr_private_key: >-
+          {{ pki_csr_private_key if pki_csr_private_key is defined
+          else (item.private_key.stage_dir ~ '/' ~ item.private_key.name) }}
+        ocp_infra_pki_csr_common_name: >-
+          {{ pki_csr_common_name if pki_csr_common_name is defined
+          else item.csr.common_name }}
+        ocp_infra_pki_csr_country: >-
+          {{ pki_csr_country if pki_csr_country is defined
+          else item.csr.country }}
+        ocp_infra_pki_csr_locality: >-
+          {{ pki_csr_locality if pki_csr_locality is defined
+          else item.csr.locality }}
+        ocp_infra_pki_csr_org_name: >-
+          {{ pki_csr_org_name if pki_csr_org_name is defined
+          else item.csr.org }}
+        ocp_infra_pki_csr_org_unit_name: >-
+          {{ pki_csr_org_unit_name if pki_csr_org_unit_name is defined
+          else item.csr.org_unit }}
+        ocp_infra_pki_csr_email: >-
+          {{ pki_csr_email if pki_csr_email is defined
+          else item.csr.email }}
+        ocp_infra_pki_csr_sans: >-
+          {{ pki_csr_sans if pki_csr_sans is defined
+          else item.csr.subject_alt_names }}
+        ocp_infra_pki_csr_generate: >-
+          {{ pki_csr_generate if pki_csr_generate is defined
+          else item.csr.generate }}
+        ocp_infra_pki_csr_self_sign: >-
+          {{ pki_csr_self_sign if pki_csr_self_sign is defined
+          else item.csr.self_sign }}
+        ocp_infra_pki_csr_certificate_filename: >-
+          {{ pki_csr_certificate_filename if pki_csr_certificate_filename is defined
+          else item.csr.certificate }}
+        ocp_infra_pki_csr_certificate_owner: >-
+          {{ pki_csr_certificate_owner if pki_csr_certificate_owner is defined
+          else item.csr.certificate_owner }}
+        ocp_infra_pki_csr_certificate_group: >-
+          {{ pki_csr_certificate_group if pki_csr_certificate_group is defined
+          else item.csr.certificate_group }}
+        ocp_infra_pki_csr_certificate_mode: >-
+          {{ pki_csr_certificate_mode if pki_csr_certificate_mode is defined
+          else item.csr.certificate_mode }}
+      loop: "{{ pkis | default([]) }}"
+      tags:
+        - PKI
+        - pki
+
+    # Handles the ingestion of the encrypted private key for Quay
+    - name: Include Quay TLS private key (if present)
+      ansible.builtin.include_vars:
+        file: "{{ config_root_path }}/imageset/{{ container_registry.tls.key }}"
+      when: container_registry.tls.key is defined
+
+    - name: Apply ocp_imageset_quay role
+      ansible.builtin.include_role:
+        name: ocp_imageset_quay
+      vars:
+        ocp_imageset_quay_server_fqdn: >-
+          {{ quay_server_fqdn if quay_server_fqdn is defined
+          else (hostname ~ '.' ~ network.domain_name) }}
+        ocp_imageset_quay_preferred_url_scheme: >-
+          {{ quay_preferred_url_scheme if quay_preferred_url_scheme is defined
+          else container_registry.url_scheme }}
+        ocp_imageset_quay_container_name: >-
+          {{ quay_container_name if quay_container_name is defined
+          else container_registry.name }}
+        ocp_imageset_quay_container_image: >-
+          {{ quay_container_image if quay_container_image is defined
+          else container_registry.image }}
+        ocp_imageset_quay_container_local_image: >-
+          {{ quay_container_local_image if quay_container_local_image is defined
+          else container_registry.local_image }}
+        ocp_imageset_quay_tls_certificate_source_file: >-
+          {{ quay_tls_certificate_source_file if quay_tls_certificate_source_file is defined
+          else (config_root_path ~ '/imageset/' ~ container_registry.tls.certificate) }}
+        ocp_imageset_quay_ca_tls_certificate_source_file: >-
+          {{ quay_ca_tls_certificate_source_file if quay_ca_tls_certificate_source_file is defined
+          else (config_root_path ~ '/imageset/' ~ container_registry.tls.ca_certificate) }}
+        ocp_imageset_quay_db_container_name: >-
+          {{ quay_db_container_name if quay_db_container_name is defined
+          else container_registry.database.name }}
+        ocp_imageset_quay_db_container_image: >-
+          {{ quay_db_container_image if quay_db_container_image is defined
+          else container_registry.database.image }}
+        ocp_imageset_quay_db_container_local_image: >-
+          {{ quay_db_container_local_image if quay_db_container_local_image is defined
+          else container_registry.database.local_image }}
+        ocp_imageset_quay_redis_container_name: >-
+          {{ quay_redis_container_name if quay_redis_container_name is defined
+          else container_registry.cache.name }}
+        ocp_imageset_quay_redis_container_image: >-
+          {{ quay_redis_container_image if quay_redis_container_image is defined
+          else container_registry.cache.image }}
+        ocp_imageset_quay_redis_container_local_image: >-
+          {{ quay_redis_container_local_image if quay_redis_container_local_image is defined
+          else container_registry.cache.local_image }}
+        ocp_imageset_quay_users: >-
+          {{ quay_users if quay_users is defined
+          else container_registry.users }}
+        ocp_imageset_quay_orgs: >-
+          {{ quay_orgs if quay_orgs is defined
+          else container_registry.orgs }}
+        # Ansible does not template dict keys, so the default is a Jinja dict
+        # whose key is an expression. The Quay container then gets a real host
+        # entry (hostname.domain), not the literal
+        # '{{ hostname }}.{{ network.domain_name }}' it used to receive.
+        ocp_imageset_quay_etc_hosts: >-
+          {{ quay_etc_hosts if quay_etc_hosts is defined
+          else {(hostname ~ '.' ~ network.domain_name):
+          (network.address ~ '.' ~ network.hosts.edge_mirror_registry.ipv4_ip)} }}
+      when:
+        - container_registry is defined
+        - container_registry is mapping
+      tags:
+        - Quay
+        - quay
+      no_log: true
+
+    - name: Apply ocp_imageset_clair role
+      ansible.builtin.include_role:
+        name: ocp_imageset_clair
+      vars:
+        ocp_imageset_clair_server_fqdn: >-
+          {{ clair_server_fqdn if clair_server_fqdn is defined
+          else (hostname ~ '.' ~ network.domain_name) }}
+        ocp_imageset_clair_db_container_name: >-
+          {{ clair_db_container_name if clair_db_container_name is defined
+          else container_registry.scanner.database.name }}
+        ocp_imageset_clair_db_container_image: >-
+          {{ clair_db_container_image if clair_db_container_image is defined
+          else container_registry.scanner.database.image }}
+        ocp_imageset_clair_db_container_local_image: >-
+          {{ clair_db_container_local_image if clair_db_container_local_image is defined
+          else container_registry.scanner.database.local_image }}
+        ocp_imageset_clair_container_name: "{{ container_registry.scanner.name }}"
+        ocp_imageset_clair_container_image: "{{ container_registry.scanner.image }}"
+        ocp_imageset_clair_container_local_image: "{{ container_registry.scanner.local_image }}"
+      when:
+        - container_registry.scanner is defined
+        - container_registry.scanner is mapping
+      tags:
+        - Clair
+        - clair
+
+    - name: Apply ocp_imageset_imageset_config role
+      ansible.builtin.include_role:
+        name: ocp_imageset_imageset_config
+      vars:
+        ocp_imageset_imageset_config_ocp_config_staging_root_dir: "{{ config_root_path }}"
+        ocp_imageset_imageset_config_oc_mirror_workspace_dir: >-
+          {{ imageset_config_oc_mirror_workspace_dir if imageset_config_oc_mirror_workspace_dir is defined
+          else item.workspace_dir }}
+        ocp_imageset_imageset_config_ocp_imageset_config_filename: "{{ item.workspace_dir }}/ocp-isc.yaml"
+        ocp_imageset_imageset_config_ocp_imageset_config_platform: >-
+          {{ imageset_config_ocp_imageset_config_platform if imageset_config_ocp_imageset_config_platform is defined
+          else item.platform }}
+        ocp_imageset_imageset_config_ocp_imageset_config_operators: >-
+          {{ imageset_config_ocp_imageset_config_operators if imageset_config_ocp_imageset_config_operators is defined
+          else item.operators }}
+      # Loop through the array of image sets defined in the edge_vars file
+      loop: "{{ ocp_imagesets | default([]) }}"
+      tags:
+        - ImageSet
+        - imageset
+
+    - name: Apply ocp_imageset_edge role
+      ansible.builtin.include_role:
+        name: ocp_imageset_edge
+      vars:
+        # Pull from the edge_vars_file and set the ocp_imageset_edge role variables
+        ocp_imageset_edge_mirror_registry_fqdn: >-
+          {{ edge_mirror_registry_fqdn if edge_mirror_registry_fqdn is defined
+          else (hostname ~ '.' ~ network.domain_name) }}
+        ocp_imageset_edge_ocp_config_staging_root_dir: >-
+          {{ edge_ocp_config_staging_root_dir if edge_ocp_config_staging_root_dir is defined
+          else config_root_path }}
+      tags:
+        - ImageSet
+        - imageset
+
+    - name: Apply ocp_cluster_installer role
+      ansible.builtin.include_role:
+        name: ocp_cluster_installer
+      vars:
+        # Pull from the edge_vars_file and set ocp_cluster_installer role variables
+        ocp_cluster_installer_ocp_version: "{{ ocp_installer_ocp_version if ocp_installer_ocp_version is defined else item.version }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_installer_ocp_platform: "{{ ocp_installer_ocp_platform if ocp_installer_ocp_platform is defined else item.platform }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_installer_ocp_method: "{{ ocp_installer_ocp_method if ocp_installer_ocp_method is defined else item.method }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_installer_ocp_installer_url: "{{ ocp_installer_ocp_installer_url if ocp_installer_ocp_installer_url is defined else item.installer_url }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_installer_ocp_installer_filename: "{{ ocp_installer_ocp_installer_filename if ocp_installer_ocp_installer_filename is defined else item.installer_filename }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_installer_ocp_rhcos_url: "{{ ocp_installer_ocp_rhcos_url if ocp_installer_ocp_rhcos_url is defined else item.rhcos_url }}"  # yamllint disable-line rule:line-length
+        ocp_cluster_installer_ocp_rhcos_image_filename: "{{ ocp_installer_ocp_rhcos_image_filename if ocp_installer_ocp_rhcos_image_filename is defined else item.rhcos_image_filename }}"  # yamllint disable-line rule:line-length
+      # Loop through the array of OCP installers defined in the edge_vars_file
+      loop: "{{ ocp_tools.installers | default([]) }}"
+      tags:
+        - OCP_Installer
+        - ocp_installer

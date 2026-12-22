@@ -1,0 +1,12 @@
+---
+# Builds the hw-interrogator image. Not run by site.yml.
+# playbooks/build_images.yml builds the IPA builder image first and
+# then runs this same action.
+- name: Build the hardware interrogator image
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: btb
+      vars:
+        btb_action: discovery
+      when: hw_collector_enabled | bool

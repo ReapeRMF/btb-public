@@ -1,0 +1,219 @@
+---
+- name: Link the artifact directories into the drive stage
+  ansible.builtin.command:
+    argv:
+      - "{{ btb_root }}/scripts/link-artifacts.sh"
+  changed_when: false
+
+- name: Resolve the auth file and vault the drive copy
+  ansible.builtin.include_tasks: resolve_auth.yml
+
+- name: Create the stage directory
+  ansible.builtin.file:
+    path: "{{ drive_stage }}"
+    state: directory
+    mode: "0755"
+
+- name: Resolve versions.yml
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/versions.py"
+  register: btb_versions
+  changed_when: false
+  check_mode: false
+
+- name: Load the resolved OpenShift and RHCOS pairs
+  ansible.builtin.set_fact:
+    btb_resolved: "{{ btb_versions.stdout | from_json }}"
+
+- name: Use the resolved container pulls and Semaphore package
+  ansible.builtin.set_fact:
+    btb_container_pulls: "{{ btb_resolved.container_pulls }}"
+    btb_semaphore: "{{ btb_resolved.semaphore }}"
+
+- name: Check tools, the DVD, image digests, and disk space before any download
+  ansible.builtin.include_tasks: fetch_preflight.yml
+  tags: [preflight]
+
+- name: Create OpenShift client directories
+  ansible.builtin.file:
+    path: "{{ drive_stage }}/html/pub/openshift-v4/x86_64/clients/ocp/{{ item.version }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "{{ item.version }}"
+
+- name: Create RHCOS directories
+  ansible.builtin.file:
+    path: "{{ drive_stage }}/{{ item.rhcos_dest | dirname }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "RHCOS {{ item.rhcos }}"
+
+- name: Create the Semaphore, collection, and repository directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ drive_stage }}/{{ btb_semaphore.dest | dirname }}"
+    - "{{ drive_stage }}/html/pub/ansible/collections"
+    - "{{ cache_dir }}/repos"
+
+- name: Create the imageset directory for each release
+  ansible.builtin.file:
+    path: "{{ drive_stage }}/imageset/{{ item.version }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "{{ item.version }}"
+
+- name: Create the oc-mirror directory for each release
+  ansible.builtin.file:
+    path: "{{ cache_dir }}/bin/{{ item.version }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "{{ item.version }}"
+
+- name: Download each OpenShift release with its RHCOS ISO
+  ansible.builtin.include_tasks: release.yml
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    loop_var: release
+    label: "OpenShift {{ release.version }} with RHCOS {{ release.rhcos }}"
+
+- name: Download the Semaphore RPM
+  ansible.builtin.get_url:
+    url: "{{ btb_semaphore.url }}"
+    dest: "{{ drive_stage }}/{{ btb_semaphore.dest }}"
+    mode: "0644"
+    checksum: "sha256:{{ btb_semaphore.sha256 }}"
+
+- name: Choose the RPMs to sync (trimmed) and write the closure request
+  ansible.builtin.include_tasks: reposync_select.yml
+
+- name: Sync EPEL and the Red Hat CDN repositories
+  ansible.builtin.include_tasks: reposync.yml
+  loop: "{{ yum_repos }}"
+  loop_control:
+    loop_var: repo
+    label: "{{ repo.id }}"
+
+- name: Check that the staged repositories install the package list offline
+  ansible.builtin.include_tasks: reposync_closure.yml
+  when: btb_reposync_closure_check | bool
+
+- name: Test the exactly pinned packages install and run offline
+  ansible.builtin.include_tasks: reposync_ansible_closure.yml
+  when: btb_reposync_closure_check | bool
+
+- name: Stage the MariaDB RPMs
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/stage-mariadb.py"
+      - --dest
+      - "{{ drive_stage }}/html/pub/rpms/mariadb"
+      - --repo
+      - "{{ drive_stage }}/html/pub/repos/rhel-9-for-x86_64-appstream-rpms"
+      - --iso
+      - "{{ rhel_dvd_file }}"
+  register: btb_mariadb_stage
+  changed_when: "'unchanged' not in btb_mariadb_stage.stdout"
+
+- name: Stage the host Ansible collections
+  ansible.builtin.include_tasks: collections.yml
+
+- name: Pull, retag, and save each registry image
+  ansible.builtin.include_tasks: pull_image.yml
+  loop: "{{ btb_container_pulls }}"
+  loop_control:
+    loop_var: image
+    label: "{{ image.name }}"
+
+- name: Read staged archives through to the end
+  ansible.builtin.include_tasks: check_archives.yml
+
+- name: Unpack oc-mirror for each release
+  ansible.builtin.unarchive:
+    src: "{{ drive_stage }}/html/pub/openshift-v4/x86_64/clients/ocp/{{ item.version }}/oc-mirror.rhel9.tar.gz"
+    dest: "{{ cache_dir }}/bin/{{ item.version }}"
+    remote_src: true
+    mode: "0755"
+  loop: "{{ btb_resolved.releases }}"
+  loop_control:
+    label: "{{ item.version }}"
+
+- name: Create the imageset for each release
+  block:
+    - name: Check the staged imageset archive of each release before skipping oc-mirror
+      ansible.builtin.stat:
+        path: "{{ drive_stage }}/imageset/{{ item.version }}/mirror_000001.tar"
+      loop: "{{ btb_resolved.releases }}"
+      loop_control:
+        label: "{{ item.version }}"
+      register: btb_skip_imageset_stat
+      when: btb_rh_login_skipped | bool
+
+    - name: Stop when the registry.redhat.io login was skipped but an imageset archive is missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists | default(false)
+          - item.stat.isreg | default(false)
+          - item.stat.size | default(0) | int > 0
+        fail_msg: >-
+          btb_rh_login_skipped is true, but
+          {{ drive_stage }}/imageset/{{ item.item.version }}/mirror_000001.tar
+          is missing. The registry.redhat.io login was not skipped by a check
+          of this stage, so oc-mirror is not skipped either. Run ./btb, which
+          sets that flag only after it verified the staged imageset.
+      loop: "{{ btb_skip_imageset_stat.results }}"
+      loop_control:
+        label: "{{ item.item.version }}"
+      when:
+        - btb_rh_login_skipped | bool
+        - not (item.skipped | default(false))
+
+    - name: Create the imageset for each release
+      ansible.builtin.import_tasks: imageset.yml
+      when: not (btb_rh_login_skipped | bool)
+    - name: Keep the staged imageset because the registry.redhat.io login was skipped
+      ansible.builtin.debug:
+        msg: >-
+          Skipping oc-mirror. ./btb verified the staged imageset archives
+          in {{ drive_stage }}/imageset and skipped the registry.redhat.io login.
+      when: btb_rh_login_skipped | bool
+  always:
+    - name: Read staged archives through to the end
+      ansible.builtin.include_tasks: check_archives.yml
+
+- name: Warn again about optional packages that are not staged
+  ansible.builtin.include_tasks: reposync_skipped_warn.yml
+
+- name: Measure the staged repositories
+  ansible.builtin.command:
+    argv: >-
+      {{
+        ['python3', btb_root ~ '/scripts/repo_trim.py', 'report',
+         '--mode', btb_reposync_mode,
+         '--selection', btb_trim_dir ~ '/selection/selection.json']
+        + (yum_repos | map(attribute='id')
+           | zip(yum_repos | map(attribute='dest') | map('regex_replace', '^', drive_stage ~ '/'))
+           | map('join', '=') | map('regex_replace', '^', '--staged=') | list)
+      }}
+  register: _btb_repo_sizes
+  changed_when: false
+  check_mode: false
+  when: btb_reposync_closure_check | bool
+
+- name: Report repository sizes before and after
+  ansible.builtin.debug:
+    msg: "{{ _btb_repo_sizes.stdout_lines }}"
+  when: btb_reposync_closure_check | bool

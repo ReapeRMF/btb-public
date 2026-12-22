@@ -1,0 +1,95 @@
+- name: Install wget
+  ansible.builtin.dnf:
+   name: wget
+   state: installed
+
+- name: Install tar
+  ansible.builtin.dnf:
+   name: tar
+   state: installed
+
+- name: Install gzip
+  ansible.builtin.dnf:
+   name: gzip
+   state: installed
+
+- name: Create location for OCP client download
+  ansible.builtin.file:
+   name: "{{ ocp_cluster_clients_oc_mirror_binary_stage_dir }}"
+   state: directory
+   owner: root
+   group: root
+   mode: "0755"
+
+- name: Require the oc-mirror SHA256
+  ansible.builtin.assert:
+    that:  # yamllint disable-line rule:indentation
+      - _ocp_cluster_clients_oc_mirror_sha256 is match('^[0-9a-fA-F]{64}$')  # yamllint disable-line rule:indentation
+    fail_msg: >-
+      oc-mirror download needs a sha256. Set oc_mirror_sha256 in the repo's
+      pins/versions.yml (staged as group_vars/all/versions.yml) or pass
+      _ocp_cluster_clients_oc_mirror_sha256. The archive was not downloaded.
+
+- name: Check the oc-mirror stage directory
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_clients_oc_mirror_binary_stage_dir }}"  # yamllint disable-line rule:indentation
+  register: _ocp_cluster_clients_oc_mirror_stage
+
+- name: Download OCP command-line client mirror plugin
+  ansible.builtin.get_url:
+    url: "{{ ocp_cluster_clients_oc_mirror_binary_download_url }}"  # yamllint disable-line rule:indentation
+    dest: >-
+      {{ ocp_cluster_clients_oc_mirror_binary_stage_dir }}/{{
+      ocp_cluster_clients_oc_mirror_binary_download_url | basename }}
+    mode: "0644"
+    checksum: "sha256:{{ _ocp_cluster_clients_oc_mirror_sha256 }}"
+  when: not ansible_check_mode or (_ocp_cluster_clients_oc_mirror_stage.stat.isdir | default(false))
+
+- name: Check the downloaded oc-mirror archive
+  ansible.builtin.stat:
+# phase 1 does not reflow this existing block
+# yamllint disable rule:line-length rule:indentation rule:comments
+    path: >-  # yamllint disable-line rule:indentation
+      {{ ocp_cluster_clients_oc_mirror_binary_stage_dir }}/{{
+      ocp_cluster_clients_oc_mirror_binary_download_url | basename }}
+# yamllint enable rule:line-length rule:indentation rule:comments
+  register: _ocp_cluster_clients_oc_mirror_archive
+
+- name: Extract OCP command-line client mirror plugin
+  ansible.builtin.unarchive:
+# phase 1 does not reflow this existing block
+# yamllint disable rule:line-length rule:indentation rule:comments
+    src: >-  # yamllint disable-line rule:indentation
+      {{ ocp_cluster_clients_oc_mirror_binary_stage_dir }}/{{
+      ocp_cluster_clients_oc_mirror_binary_download_url | basename }}
+# yamllint enable rule:line-length rule:indentation rule:comments
+    dest: "{{ ocp_cluster_clients_oc_mirror_binary_stage_dir }}/"
+    remote_src: true
+  when:
+    - ocp_cluster_clients_oc_mirror_binary_extract | bool  # yamllint disable-line rule:indentation
+    - not ansible_check_mode or (_ocp_cluster_clients_oc_mirror_archive.stat.exists | default(false))
+
+- name: Make OCP client mirror plugin executable
+  ansible.builtin.shell:
+   cmd: "chmod +x {{ ocp_cluster_clients_oc_mirror_binary_stage_dir }}/oc-mirror"
+  when: ocp_cluster_clients_oc_mirror_binary_extract is true
+
+- name: Move OCP command-line client mirror plugin to shared location
+  ansible.builtin.shell:
+   cmd: >-
+     cp {{ ocp_cluster_clients_oc_mirror_binary_stage_dir }}/oc-mirror
+     {{ ocp_cluster_clients_oc_mirror_binary_install_dir }}/
+   creates: "{{ ocp_cluster_clients_oc_mirror_binary_install_dir }}/oc-mirror"
+  when: ocp_cluster_clients_oc_mirror_binary_extract is true
+
+- name: Create mirror workspace directory
+  ansible.builtin.file:
+   name: "{{ ocp_cluster_clients_oc_mirror_workspace_dir }}"
+   state: directory
+  when: ocp_cluster_clients_oc_mirror_binary_extract is true
+
+- name: Create mirror cache directory
+  ansible.builtin.file:
+   name: "{{ ocp_cluster_clients_oc_mirror_workspace_dir }}/cache"
+   state: directory
+  when: ocp_cluster_clients_oc_mirror_binary_extract is true

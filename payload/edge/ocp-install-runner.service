@@ -1,0 +1,36 @@
+# Started by ocp-install-runner.path, or by hand with
+#   systemctl start ocp-install-runner.service
+# The runner exits 0 and does nothing unless
+# /etc/sysconfig/ocp-install-runner sets OCP_INSTALL_ENABLED=1.
+# No install section on purpose: this unit is only ever started by the path unit
+# or by an operator.
+[Unit]
+Description=Run the OpenShift install play for an Airgap UI request
+After=network-online.target ocp-metal-ui.service
+Wants=network-online.target
+ConditionPathExists=/usr/local/sbin/ocp-install-runner
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/sbin/ocp-install-runner
+# Backstop for the runner's own cleanup: if the runner was killed mid-play,
+# this removes /run/site-vault.pass (the unlock file). It does nothing when
+# no play was running, so a start with an empty queue keeps an unlock.
+ExecStopPost=/usr/local/sbin/ocp-install-runner scrub
+# The runner stops the play after OCP_INSTALL_TIMEOUT (6 h by default).
+TimeoutStartSec=7h
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+# Not set, because the play needs them: ProtectSystem (it writes /opt
+# and /etc), ProtectKernelTunables and ProtectControlGroups (podman),
+# PrivateNetwork (Redfish and the cluster API), PrivateDevices.

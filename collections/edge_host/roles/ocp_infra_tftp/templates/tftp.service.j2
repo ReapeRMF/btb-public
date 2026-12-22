@@ -1,0 +1,16 @@
+[Unit]
+Description=Containerized TFTP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/podman rm --force --ignore tftp
+ExecStart=/usr/bin/podman run --rm --name tftp --pull=never --network host --security-opt label=disable --volume {{ tftp_root }}:{{ tftp_root }}:ro {{ tftp_image }} /usr/sbin/in.tftpd --foreground --secure --address {{ tftp_listen_address }} {{ tftp_root }}
+ExecStop=/usr/bin/podman stop --ignore --time 10 tftp
+ExecStopPost=-/usr/bin/podman rm --force --ignore tftp
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

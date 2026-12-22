@@ -1,0 +1,86 @@
+---
+# Set btb_archive_ready when every path in archive_list is a complete
+# tar under the drive stage. A later build leaves that file in place.
+#
+# Optional, for images this project builds (audit #13):
+#   archive_inputs  files, directories, or name=value settings the build
+#                   reads. The record cache/build-inputs/<archive>.inputs
+#                   must match them. It stays in the builder's cache/, not
+#                   beside the archive, so the drive never carries it (it
+#                   names the builder's absolute paths). When it differs
+#                   (scripts/build_inputs.py), the archive is rebuilt and
+#                   the reason is printed. When it is missing, the current
+#                   inputs are recorded and the archive is kept. The build
+#                   writes the stamp after a finished save
+#                   (build_inputs_stamp.yml).
+# btb_build_inputs_check_enabled: false keeps the old rule (a complete tar
+# is never rebuilt).
+
+- name: Stat saved archives
+  ansible.builtin.stat:
+    path: "{{ drive_stage }}/{{ item }}"
+  loop: "{{ archive_list }}"
+  register: btb_archive_stat
+
+- name: Read present archives through to the end
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ btb_root }}/scripts/check_archives.py"
+      - --stamp
+      - "{{ cache_dir }}/archive-checks"
+      - "{{ drive_stage }}/{{ item.item }}"
+  loop: "{{ btb_archive_stat.results }}"
+  when:
+    - item.stat.exists | default(false)
+    - item.stat.size | default(0) | int > 0
+  register: btb_archive_read
+  changed_when: false
+  failed_when: false
+
+- name: Count complete archives
+  ansible.builtin.set_fact:
+    btb_archive_complete: >-
+      {{
+        btb_archive_read.results | default([])
+        | selectattr('rc', 'defined')
+        | selectattr('rc', 'equalto', 0)
+        | list
+        | length
+      }}
+
+- name: Compare the build inputs with the saved stamp
+  ansible.builtin.command:
+    argv: "{{ ['python3', btb_root ~ '/scripts/build_inputs.py', 'check', '--base', btb_root, '--stamp',
+               cache_dir ~ '/build-inputs/'
+               ~ (archive_list[0] | regex_replace('/', '__')) ~ '.inputs']
+              + (['--dry-run'] if ansible_check_mode | bool else [])
+              + archive_inputs }}"
+  register: btb_archive_inputs
+  changed_when: false
+  failed_when: btb_archive_inputs.rc not in [0, 1]
+  check_mode: false
+  when:
+    - archive_inputs | default([]) | length > 0
+    - btb_build_inputs_check_enabled | bool
+    - btb_archive_complete | int == archive_list | length
+
+- name: Say why a complete archive is rebuilt
+  ansible.builtin.debug:
+    msg: "{{ archive_list[0] }}: {{ btb_archive_inputs.stdout }}"
+  when:
+    - btb_archive_inputs.rc | default(0) | int == 1
+
+- name: Record a complete archive set
+  ansible.builtin.set_fact:
+    btb_archive_ready: true
+  when:
+    - btb_archive_complete | int == archive_list | length
+    - btb_archive_inputs.rc | default(0) | int == 0
+
+- name: Record an incomplete or out-of-date archive set
+  ansible.builtin.set_fact:
+    btb_archive_ready: false
+  when: >-
+    btb_archive_complete | int != archive_list | length
+    or btb_archive_inputs.rc | default(0) | int != 0

@@ -1,0 +1,48 @@
+---
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Require Semaphore's hard dependencies
+  when: semaphore_enabled | bool
+  ansible.builtin.assert:
+    that:
+      - (role_path ~ '/../ocp_infra_mariadb/tasks/main.yaml') is file
+      - semaphore_rpm_sha256 | default('') is match('^[0-9a-fA-F]{64}$')
+    fail_msg: >-
+      Semaphore needs the sibling role ocp_infra_mariadb and
+      semaphore_rpm_sha256 set to a 64-character sha256.
+      That pin is the inventory variable from pins/versions.yml.
+      Do not look for group_vars/all/versions.yml beside this role.
+      The kickstart bundle only has group_vars/all.yaml.
+      semaphore_enabled does not replace the role or the pin.
+      When the flag is false, this check is skipped.
+
+- name: Install and configure Semaphore
+  ansible.builtin.import_tasks: semaphore-install.yaml
+  when: semaphore_enabled | bool
+  tags:
+    - Semaphore
+    - semaphore
+
+- name: Configure Semaphore Options
+  ansible.builtin.import_tasks: semaphore-setup.yaml
+  when: semaphore_enabled | bool
+  tags:
+    - Semaphore
+    - semaphore
+
+- name: Restore Semaphore Backup File
+  ansible.builtin.import_tasks: semaphore-restore-backup.yaml
+  when:
+    - semaphore_enabled | bool
+    - ocp_infra_semaphore_restore_backup is true
+  tags:
+    - Semaphore
+    - semaphore
+
+- name: Store the vault password for later Semaphore runs
+  ansible.builtin.import_tasks: semaphore-vault-password.yaml
+  when: semaphore_enabled | bool
+  tags:
+    - Semaphore
+    - semaphore

@@ -1,0 +1,8 @@
+ocp_operator_install_oc_validate_cert: false
+ocp_operator_install_ocp_install_dir: /opt/ocp/metal/4.20.36/install
+ocp_operator_install_kubeconfig_filename: "{{ ocp_operator_install_ocp_install_dir }}/auth/kubeconfig"
+ocp_operator_install_name: OSUS
+ocp_operator_install_target_namespaces:
+  - openshift-update-service
+ocp_operator_install_namespace: openshift-update-service
+ocp_operator_install_package: cincinnati-operator

@@ -1,0 +1,34 @@
+---
+# The discovery ramdisk and virtual-media ISO are built on the connected
+# laptop by Build the Builder, then written onto the install drive.
+# The installed host serves that ISO. It does not build it.
+- name: Build and deploy discovery image
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Require hw_collector_enabled to be a boolean
+      ansible.builtin.assert:
+        that:
+          - hw_collector_enabled | string | lower in ['true', 'false', 'yes', 'no']
+        fail_msg: >-
+          hw_collector_enabled must be true or false.
+          A typo, null, or empty string is rejected so the collector
+          is not silently disabled. Got {{ hw_collector_enabled }}.
+
+    - name: Skip the discovery redirect when the collector is disabled
+      when: not (hw_collector_enabled | bool)
+      ansible.builtin.debug:
+        msg: >-
+          hw_collector_enabled is false, so this host does not build
+          the hw-interrogator image. On the workstation, run
+          ./btb playbooks/build_discovery_image.yml when the flag is true.
+
+    - name: The discovery image is built before the drive is written
+      when: hw_collector_enabled | bool
+      ansible.builtin.fail:
+        msg: >-
+          The installed host does not build the discovery ramdisk.
+          On the connected laptop, run
+          ./btb playbooks/build_discovery_image.yml
+          from Build the Builder.

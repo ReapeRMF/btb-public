@@ -1,0 +1,62 @@
+- name: RHEL 9.7 PXE files are in the artifacts directory
+  ansible.builtin.stat:
+    path: "{{ tftp_rhel97_dir }}/{{ item }}"  # yamllint disable-line rule:indentation
+  loop:
+    - vmlinuz  # yamllint disable-line rule:indentation
+    - initrd.img
+  register: rhel97_files
+  when: tftp_publish_rhel97 | bool
+
+- name: Stop when a requested RHEL 9.7 PXE file is missing
+  ansible.builtin.assert:
+    that:  # yamllint disable-line rule:indentation
+      - item.stat.exists | default(false)  # yamllint disable-line rule:indentation
+    fail_msg: >-
+      {{ tftp_rhel97_dir }}/{{ item.item }} is missing. Leave
+      tftp_publish_rhel97 false unless this host must PXE-boot the
+      RHEL 9.7 installer.
+  loop: "{{ rhel97_files.results | default([]) }}"
+  when: tftp_publish_rhel97 | bool
+
+- name: create TFTP directory for RHEL 9.7
+  ansible.builtin.file:
+    path: "{{ tftp_root }}/rhel_97/x64"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: tftp_publish_rhel97 | bool
+
+- name: Copy RHEL 9.7 initrd.img to tftp boot directory
+  ansible.builtin.copy:
+    src: "{{ tftp_rhel97_dir }}/initrd.img"
+    dest: "{{ tftp_root }}/rhel_97/x64/initrd.img"
+    owner: root
+    group: root
+    mode: "0644"
+  when: tftp_publish_rhel97 | bool
+
+- name: Copy RHEL 9.7 vmlinuz to tftp boot directory
+  ansible.builtin.copy:
+    src: "{{ tftp_rhel97_dir }}/vmlinuz"
+    dest: "{{ tftp_root }}/rhel_97/x64/vmlinuz"
+    owner: root
+    group: root
+    mode: "0644"
+  when: tftp_publish_rhel97 | bool
+
+- name: Set permissions on tftp directory
+  ansible.builtin.file:
+    path: "{{ tftp_root }}"
+    state: directory
+    owner: "{{ (tftp_apply_runtime | bool) | ternary('root', omit) }}"
+    group: "{{ (tftp_apply_runtime | bool) | ternary('root', omit) }}"
+    mode: "0755"
+
+- name: Enable and start the TFTP container
+  ansible.builtin.systemd_service:
+    name: tftp
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: tftp_apply_runtime | bool

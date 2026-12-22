@@ -1,0 +1,13 @@
+---
+galaxy_info:
+  author: ReapeRMF
+  description: >-
+    Step 02: render install-config.yaml and agent-config.yaml, update the
+    CA trust, and (bare metal) build the agent ISO.
+  license: MIT-0
+  min_ansible_version: "2.14"
+# Hard dependency for bare metal: the ocp_cluster_agent_iso role builds
+# the ISO (tasks/ocp-generate-install-files.yaml asserts it is present).
+# It is included at that step, not listed here, so a vSphere run does not
+# need it.
+dependencies: []

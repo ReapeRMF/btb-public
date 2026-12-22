@@ -1,0 +1,17 @@
+/cache/
+/artifacts/*
+!/artifacts/README.md
+/reference/old-edge/
+/secrets/*
+!/secrets/README.md
+!/secrets/rhel-dvd.sha256.example
+/payload/site.env
+/inventory/example/group_vars/all/local.yml
+/site-example/inventory/group_vars/all/local.yml
+*.tar
+*.tar.gz
+*.iso
+*.rpm
+__pycache__/
+.ansible/
+*.retry

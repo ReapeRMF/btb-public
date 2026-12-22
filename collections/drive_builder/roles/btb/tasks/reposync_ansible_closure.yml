@@ -1,0 +1,39 @@
+---
+# After the closure check: install each exactly pinned package
+# (pins/packages.yml btb_package_exact, today ansible-core 2.14.18) from
+# ONLY the staged repositories (and the DVD for a repository fetch does
+# not sync) in a throwaway UBI9 container, then run `ansible --version`
+# and a trivial localhost play. A failure or a different version fails
+# fetch. Runs as the operator; see scripts/ansible-closure-check.sh.
+
+- name: List the staged repositories for the pinned-package install test
+  ansible.builtin.copy:
+    dest: "{{ btb_trim_dir }}/staged-repos.list"
+    mode: "0644"
+    content: |
+      {% for repo in _btb_closure_staged | default([]) %}
+      {{ repo.id }}={{ drive_stage }}/{{ repo.dest }}
+      {% endfor %}
+  when: btb_package_exact | default({}) | length > 0
+
+- name: Install the pinned packages offline and run ansible
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ btb_root }}/scripts/ansible-closure-check.sh"
+      - "{{ btb_trim_dir }}"
+      - "{{ rhel_dvd_file }}"
+      - "{{ btb_trim_dir }}/staged-repos.list"
+      - "{{ btb_ubi_image }}"
+  environment:
+    BTB_ROOT: "{{ btb_root }}"
+    BTB_ANSIBLE_CORE_PIN: "{{ (btb_package_exact | default({}))['ansible-core'] | default('') }}"
+  register: _btb_ansible_closure
+  changed_when: false
+  check_mode: false
+  when: btb_package_exact | default({}) | length > 0
+
+- name: Show the pinned-package install test result
+  ansible.builtin.debug:
+    msg: "{{ _btb_ansible_closure.stdout_lines }}"
+  when: btb_package_exact | default({}) | length > 0

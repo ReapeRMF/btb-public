@@ -1,0 +1,16 @@
+# /etc/sysconfig/ocp-install-runner. Root-owned, 0600. The runner refuses
+# a copy that is not owned by root or that group or others can write,
+# and then does nothing.
+#
+# 1 lets the runner act on Airgap UI install requests. Anything else, or
+# a missing file, means off: the runner exits 0 and touches nothing.
+OCP_INSTALL_ENABLED=0
+#
+# Per-job allowlist flags (all off by default except step 03 which follows
+# OCP_INSTALL_ENABLED unless OCP_JOB_03_ENABLED is set explicitly):
+# OCP_JOB_01_ENABLED=0   # 01 mirror-images-from-disk
+# OCP_JOB_02_ENABLED=0   # 02 preconfigure-cluster
+# OCP_JOB_03_ENABLED=1   # 03 install-cluster
+# OCP_JOB_04_ENABLED=0   # 04 postconfigure-cluster
+# OCP_JOB_05_ENABLED=0   # 05 install-operators
+# OCP_JOB_ENFORCE_ORDER=0

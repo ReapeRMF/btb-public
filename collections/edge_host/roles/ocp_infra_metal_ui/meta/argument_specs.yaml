@@ -1,0 +1,51 @@
+---
+argument_specs:
+  main:
+    short_description: Start the airgap metal UI backed by PostgreSQL.
+    description:
+      - ocp_metal_ui_enabled defaults to true, which matches the current install.
+      - When false, the UI container is not started.
+      - Connects to the ocp-metal-ui-db PostgreSQL instance on 127.0.0.1:5433
+        using DATABASE_URL from _ocp_infra_metal_ui_db_env_file (no secrets in
+        the systemd unit).
+    options:
+      ocp_metal_ui_enabled:
+        type: bool
+        required: false
+        default: true
+        description: >-
+          Start the airgap metal UI.
+          When false, do not start it. The on-media path stays
+          /var/lib/ocp-metal-ui.
+      _ocp_infra_metal_ui_db_host:
+        type: str
+        required: false
+        default: "127.0.0.1"
+        description: PostgreSQL host for ocp-metal-ui-db.
+      _ocp_infra_metal_ui_db_port:
+        type: int
+        required: false
+        default: 5433
+        description: PostgreSQL port for ocp-metal-ui-db.
+      _ocp_infra_metal_ui_db_name:
+        type: str
+        required: false
+        default: ocp_metal_ui
+        description: PostgreSQL database name for ocp-metal-ui.
+      _ocp_infra_metal_ui_db_user:
+        type: str
+        required: false
+        default: ocp_metal_ui
+        description: PostgreSQL user name for ocp-metal-ui.
+      _ocp_infra_metal_ui_db_env_file:
+        type: str
+        required: false
+        default: /var/lib/ocp-metal-ui/db.env
+        description: >-
+          Path to the 0600 environment file providing DATABASE_URL for the
+          ocp-metal-ui container. Secrets stay in this file, never in the unit.
+      _ocp_infra_metal_ui_db_service_name:
+        type: str
+        required: false
+        default: ocp-metal-ui-db
+        description: Systemd service name for the PostgreSQL database container.

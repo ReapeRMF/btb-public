@@ -1,0 +1,128 @@
+- name: Require podman on the host
+  ansible.builtin.stat:
+    path: /usr/bin/podman
+  register: dhcp_podman_bin
+
+- name: Stop when podman is missing
+  ansible.builtin.assert:
+    that:
+      - dhcp_podman_bin.stat.exists
+    fail_msg: >-
+      podman is not installed. The DHCP container is started with podman.
+
+- name: Verify the DHCP image is loaded
+  ansible.builtin.command:
+    argv: "{{ _dhcp_podman_cmd + ['image', 'exists', dhcp_image] }}"
+  register: dhcp_image_check
+  changed_when: false
+  failed_when: false
+
+- name: Require the DHCP image before enabling its service
+  ansible.builtin.assert:
+    that:
+      - dhcp_image_check.rc == 0
+    fail_msg: >-
+      {{ dhcp_image }} is not loaded. Build the Builder writes this image
+      onto the install drive. Load that archive before this role runs.
+
+- name: Read the DHCP image user and volumes
+  ansible.builtin.command:
+    argv: "{{ _dhcp_podman_cmd + ['image', 'inspect', dhcp_image, '--format', '{{json .Config.User}} {{json .Config.Volumes}}'] }}"  # yamllint disable-line rule:line-length
+  register: dhcp_image_meta
+  changed_when: false
+
+- name: Require the DHCP image to declare no user and no volume
+  ansible.builtin.assert:
+    that:
+      - dhcp_image_meta.stdout == '"" null'
+    fail_msg: >-
+      {{ dhcp_image }} must not declare a USER or a VOLUME.
+      The role owns the host directories.
+
+- name: Create DHCP directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/dhcp
+    - /var/lib/dhcpd
+
+- name: Create the lease file when it is missing
+  ansible.builtin.copy:
+    dest: /var/lib/dhcpd/dhcpd.leases
+    content: ""
+    force: false
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check DHCP directory and lease permissions
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop:
+    - {path: /etc/dhcp, mode: "0755"}
+    - {path: /var/lib/dhcpd, mode: "0755"}
+    - {path: /var/lib/dhcpd/dhcpd.leases, mode: "0644"}
+  loop_control:
+    label: "{{ item.path }}"
+  register: dhcp_path_stat
+
+- name: Require the recorded DHCP modes
+  ansible.builtin.assert:
+    that:
+      - item.stat.mode == item.item.mode
+      - item.stat.pw_name == "root"
+    fail_msg: >-
+      {{ item.item.path }} is mode {{ item.stat.mode | default('missing') }},
+      expected {{ item.item.mode }} owned by root.
+  loop: "{{ dhcp_path_stat.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+
+- name: Deploy the DHCP container service
+  ansible.builtin.template:
+    src: dhcpd.service.j2
+    dest: /etc/systemd/system/dhcpd.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: dhcp_unit
+
+- name: Remember when the DHCP unit changed
+  ansible.builtin.set_fact:
+    dhcp_unit_changed: "{{ dhcp_unit.changed | bool }}"
+
+- name: Read the DHCP unit
+  ansible.builtin.slurp:
+    src: /etc/systemd/system/dhcpd.service
+  register: dhcp_unit_text
+
+- name: Require label=disable on the DHCP volumes
+  ansible.builtin.assert:
+    that:
+      - "'--security-opt label=disable' in dhcp_unit_body"
+      - "'--volume /etc/dhcp:/etc/dhcp:ro' in dhcp_unit_body"
+      - "'--volume /var/lib/dhcpd:/var/lib/dhcpd' in dhcp_unit_body"
+      - "':Z' not in dhcp_unit_body"
+      - "('/usr/sbin/dhcpd -f --no-pid -cf /etc/dhcp/dhcpd.conf -lf /var/lib/dhcpd/dhcpd.leases ' ~ isc_dhcpd_interface) in dhcp_unit_body"  # yamllint disable-line rule:line-length
+    fail_msg: >-
+      DHCP must mount its host directories with label=disable and
+      listen only on {{ isc_dhcpd_interface }}.
+  vars:
+    dhcp_unit_body: "{{ dhcp_unit_text.content | b64decode }}"
+
+- name: Allow DHCP through the firewall
+  ansible.posix.firewalld:
+    zone: public
+    permanent: true
+    service: dhcp
+    state: enabled
+  notify: restart firewalld
+
+- name: Reload firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: reloaded

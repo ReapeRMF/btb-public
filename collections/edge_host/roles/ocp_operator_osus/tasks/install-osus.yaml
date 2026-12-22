@@ -1,0 +1,87 @@
+- name: Create OSUS Operator Namespace
+  kubernetes.core.k8s:
+    validate_certs: "{{ oc_validate_cert }}"
+    kubeconfig: "{{ kubeconfig_filename }}"
+    api_version: v1
+    state: present
+    kind: Namespace
+    name: "{{ ocp_operator_osus_namespace }}"
+
+- name: Create OSUS Operator Group
+  kubernetes.core.k8s:
+    validate_certs: "{{ oc_validate_cert }}"
+    kubeconfig: "{{ kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1
+    kind: OperatorGroup
+    definition:
+      metadata:
+        name: "{{ ocp_operator_osus_namespace }}-group"
+        namespace: "{{ ocp_operator_osus_namespace }}"
+      spec:
+        targetNamespaces:
+          - "{{ ocp_operator_osus_namespace }}"
+
+- name: Get PackageManifest for OSUS Operator
+  kubernetes.core.k8s_info:
+    validate_certs: "{{ oc_validate_cert }}"
+    kubeconfig: "{{ kubeconfig_filename }}"
+    api_version: packages.operators.coreos.com/v1
+    kind: PackageManifest
+    namespace: openshift-marketplace
+    name: "{{ ocp_operator_osus_operator_name }}"
+  register: ocp_operator_osus_package_manifest
+
+- name: Set Subscription Values for OSUS Operator
+  ansible.builtin.set_fact:
+    current_csv: "{{ ocp_operator_osus_package_manifest.resources[0].status.channels[-1].currentCSV }}"
+    channel: "{{ ocp_operator_osus_package_manifest.resources[0].status.channels[-1].name }}"
+    package_name: "{{ ocp_operator_osus_package_manifest.resources[0].status.packageName }}"
+    catalog_source: "{{ ocp_operator_osus_package_manifest.resources[0].status.catalogSource }}"
+    catalog_source_namespace: "{{ ocp_operator_osus_package_manifest.resources[0].status.catalogSourceNamespace }}"
+
+- name: Create OSUS Operator Subscription
+  kubernetes.core.k8s:
+    validate_certs: "{{ oc_validate_cert }}"
+    kubeconfig: "{{ kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1alpha1
+    kind: Subscription
+    definition:
+      metadata:
+        name: "{{ ocp_operator_osus_operator_name }}"
+        namespace: "{{ ocp_operator_osus_namespace }}"
+      spec:
+        channel: "{{ channel }}"
+        installPlanApproval: Automatic
+        name: "{{ package_name }}"
+        source: "{{ catalog_source }}"
+        sourceNamespace: "{{ catalog_source_namespace }}"
+        startingCSV: "{{ current_csv }}"
+
+- name: Check if OSUS Operator CSV Exists
+  kubernetes.core.k8s_info:
+    validate_certs: "{{ oc_validate_cert }}"
+    kubeconfig: "{{ kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1alpha1
+    kind: ClusterServiceVersion
+    namespace: "{{ ocp_operator_osus_namespace }}"
+    name: "{{ current_csv }}"
+  register: csv_exists
+  failed_when: false
+  until: csv_exists.resources | length > 0
+  retries: 30
+  delay: 10
+  timeout: 300
+
+- name: Check OSUS Operator CSV Status
+  kubernetes.core.k8s_info:
+    validate_certs: "{{ oc_validate_cert }}"
+    kubeconfig: "{{ kubeconfig_filename }}"
+    api_version: operators.coreos.com/v1alpha1
+    kind: ClusterServiceVersion
+    namespace: "{{ ocp_operator_osus_namespace }}"
+    name: "{{ current_csv }}"
+  register: csv
+  until: "'Succeeded' == csv.resources[0].status.phase"
+  retries: 30
+  delay: 10
+  timeout: 300

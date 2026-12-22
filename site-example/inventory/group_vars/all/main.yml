@@ -1,0 +1,35 @@
+---
+# btb_root is the repository root. ./btb passes -e btb_root=.
+# Do not derive it from inventory_dir. A site inventory may live
+# outside this repo, and this file lives under site-example/inventory/.
+cache_dir: "{{ btb_root }}/cache"
+drive_stage: "{{ cache_dir }}/drive"
+
+# Binary DVD used to write the installer tree. -e rhel_dvd_path= wins,
+# then the RHEL_DVD environment variable, then the catalog filename
+# in the parent of this repo.
+rhel_dvd_file: >-
+  {{ rhel_dvd_path | default(lookup('env', 'RHEL_DVD'), true)
+     | default(btb_root | dirname ~ '/' ~ rhel_dvd.filename, true) }}
+
+# Sibling checkouts of this repo. ANSIBLE_SRC and AIRGAP_UI_SRC override them.
+airgap_ui_src: "{{ lookup('env', 'AIRGAP_UI_SRC') | default(btb_root ~ '/../airgap-ui', true) }}"
+ansible_src: "{{ lookup('env', 'ANSIBLE_SRC') | default(btb_root ~ '/../git-repos/ansible', true) }}"
+
+# ./btb passes -e btb_site_secrets_dir=: <repo>/secrets, or
+# $BTB_SITE_DIR/secrets when BTB_SITE_DIR is set.
+pull_secret_file: "{{ btb_site_secrets_dir | default(btb_root ~ '/secrets') }}/pull-secret.json"
+
+# Optional Ansible components. semaphore_enabled defaults to false; the others default to true.
+# false skips the Ansible role or play only. The kickstart still
+# installs the UI, hw-interrogator, and Semaphore units.
+# semaphore_enabled false: no Semaphore UI; run ansible-playbook on the host.
+# hw_collector_enabled false: no collector service and no collector ISO.
+# ocp_metal_ui_enabled false: the UI container is not started.
+semaphore_enabled: false
+hw_collector_enabled: true
+ocp_metal_ui_enabled: true
+
+# The disk that holds / is refused on whatever machine runs the play.
+# scripts/system-disk.sh resolves that disk. Optional extra serials for
+# one checkout belong in local.yml, which is gitignored.

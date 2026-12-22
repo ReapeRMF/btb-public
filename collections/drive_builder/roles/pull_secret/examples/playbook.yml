@@ -1,0 +1,9 @@
+---
+# Uses the hand-placed file and does not prompt.
+# Set btb_root and drive_stage, or override _pull_secret_manual_path
+# and _pull_secret_vault_dest.
+- name: Vault a hand-placed auth file
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: pull_secret

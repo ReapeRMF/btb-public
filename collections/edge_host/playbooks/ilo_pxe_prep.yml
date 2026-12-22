@@ -1,0 +1,17 @@
+---
+# Standalone example. One inventory host per server. ilo_host is the BMC.
+# Set ilo_pxe_prep_username and ilo_pxe_prep_password in vaulted group_vars.
+# The example group_vars map those from the vault names. Tasks that pass
+# them set no_log.
+- name: Prepare or restore HPE iLO PXE settings
+  hosts: ilo_pxe_prep
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Run ilo_pxe_prep
+      ansible.builtin.include_role:
+        name: ilo_pxe_prep
+      # always enters the role. apply and restore tags inside the role
+      # select the action. --tags restore still needs ilo_pxe_prep_action=restore.
+      tags:
+        - always

@@ -1,0 +1,13 @@
+---
+# Remove the agent ISO from each node after the install. Only media whose
+# URL is the agent ISO URL is ejected, so the URL is required. Every uri
+# task carries the shared iLO password, so all are no_log.
+- name: Require the Redfish inputs
+  ansible.builtin.include_tasks: inputs.yml
+
+- name: Eject the agent ISO from each node
+  ansible.builtin.include_tasks: eject_node.yml
+  loop: "{{ ocp_cluster_node_boot_nodes }}"
+  loop_control:
+    loop_var: _ocp_cluster_node_boot_node
+    label: "{{ _ocp_cluster_node_boot_node.name }}"

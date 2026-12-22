@@ -1,0 +1,28 @@
+# Each name carries the role prefix. The pre-prefix name (in the
+# default() call) still works until it is removed; docs/upgrading.md
+# lists every old -> new name.
+# Every name the pre-prefix aliases below read. tasks/deprecated-names.yaml
+# warns about the ones that are set.
+_ocp_infra_mirror_registry_pickup_deprecated_names:
+  - mirror_registry_pickup_domain_name
+  - mirror_registry_pickup_ethernet_connection
+  - mirror_registry_pickup_ethernet_interface
+  - mirror_registry_pickup_netmask
+  - mirror_registry_pickup_network_address
+  - mirror_registry_pickup_network_dns1
+  - mirror_registry_pickup_network_dns2
+  - mirror_registry_pickup_network_gateway
+  - mirror_registry_pickup_server_hostname
+  - mirror_registry_pickup_server_ip
+
+# Inputs with no default. The plays set them, or the caller passes them.
+ocp_infra_mirror_registry_pickup_domain_name: "{{ mirror_registry_pickup_domain_name }}"
+ocp_infra_mirror_registry_pickup_ethernet_connection: "{{ mirror_registry_pickup_ethernet_connection }}"
+ocp_infra_mirror_registry_pickup_ethernet_interface: "{{ mirror_registry_pickup_ethernet_interface }}"
+ocp_infra_mirror_registry_pickup_netmask: "{{ mirror_registry_pickup_netmask }}"
+ocp_infra_mirror_registry_pickup_network_address: "{{ mirror_registry_pickup_network_address }}"
+ocp_infra_mirror_registry_pickup_network_dns1: "{{ mirror_registry_pickup_network_dns1 }}"
+ocp_infra_mirror_registry_pickup_network_dns2: "{{ mirror_registry_pickup_network_dns2 }}"
+ocp_infra_mirror_registry_pickup_network_gateway: "{{ mirror_registry_pickup_network_gateway }}"
+ocp_infra_mirror_registry_pickup_server_hostname: "{{ mirror_registry_pickup_server_hostname }}"
+ocp_infra_mirror_registry_pickup_server_ip: "{{ mirror_registry_pickup_server_ip }}"

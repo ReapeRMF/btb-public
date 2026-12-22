@@ -1,0 +1,14 @@
+{
+ 	"mysql": {
+ 		"host": "127.0.0.1:3306",
+ 		"user": "root",
+ 		"pass": "{{ ocp_infra_semaphore_mariadb_root_password }}",
+ 		"name": "semaphore"
+ 	},
+ 	"dialect": "mysql",
+ 	"tmp_path": "/tmp/semaphore",
+ 	"cookie_hash": "56mgADgCBofMNwhbhuTxxFInz4oWpRTlPzZrXKDI0Xs=",
+ 	"cookie_encryption": "WF0uHzQrlLc1mAibkNnNDqVkxzW91mepwrUR+JlsJJY=",
+ 	"access_key_encryption": "{{ ocp_infra_semaphore_access_key_encryption }}",
+	"max_tasks_per_template": 30
+ }

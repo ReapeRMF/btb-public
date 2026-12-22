@@ -1,0 +1,11 @@
+- name: Warn about deprecated variable names
+  ansible.builtin.import_tasks: deprecated-names.yaml
+
+- name: Install Quay
+  import_tasks: install-quay.yaml
+
+- name: Configure Quay
+  ansible.builtin.import_tasks: configure-quay.yaml
+
+- name: Store the Quay robot tokens
+  ansible.builtin.import_tasks: store-robot-tokens.yaml

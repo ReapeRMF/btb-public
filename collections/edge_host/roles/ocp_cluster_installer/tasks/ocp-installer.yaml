@@ -1,0 +1,111 @@
+- name: Install wget
+  ansible.builtin.dnf:
+   name: wget
+   state: installed
+
+- name: Install tar
+  ansible.builtin.dnf:
+   name: tar
+   state: installed
+
+- name: Install gzip
+  ansible.builtin.dnf:
+   name: gzip
+   state: installed
+
+- name: Create OCP installer staging directory
+  ansible.builtin.file:
+   name: "{{ ocp_cluster_installer_ocp_installer_stage_dir }}"
+   state: directory
+   owner: root
+   group: root
+   mode: "0755"
+
+- name: Require the OpenShift installer SHA256
+  ansible.builtin.assert:
+    that:  # yamllint disable-line rule:indentation
+      - _ocp_cluster_installer_sha256 is match('^[0-9a-fA-F]{64}$')  # yamllint disable-line rule:indentation
+    fail_msg: >-
+      OpenShift installer download needs a sha256. Set
+      openshift_install_sha256 in the repo's pins/versions.yml (staged as
+      group_vars/all/versions.yml) or pass _ocp_cluster_installer_sha256.
+      The archive was not downloaded.
+
+- name: Check the OpenShift installer stage directory
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_installer_ocp_installer_stage_dir }}"  # yamllint disable-line rule:indentation
+  register: _ocp_cluster_installer_stage
+
+- name: Download OCP installer to staging directory
+  ansible.builtin.get_url:
+    url: "{{ ocp_cluster_installer_ocp_installer_url }}"  # yamllint disable-line rule:indentation
+    dest: "{{ ocp_cluster_installer_ocp_installer_stage_dir }}/{{ ocp_cluster_installer_ocp_installer_filename }}"
+    mode: "0644"
+    checksum: "sha256:{{ _ocp_cluster_installer_sha256 }}"
+  when: not ansible_check_mode or (_ocp_cluster_installer_stage.stat.isdir | default(false))
+
+- name: Create OCP installer directory
+  ansible.builtin.file:
+   name: "{{ ocp_cluster_installer_installer_dir }}"
+   state: directory
+   owner: root
+   group: root
+   mode: "0755"
+  when: ocp_cluster_installer_ocp_installer_extract is true
+
+- name: Create install directory
+  ansible.builtin.file:
+   name: "{{ ocp_cluster_installer_install_dir }}"
+   state: directory
+   owner: root
+   group: root
+   mode: "0755"
+  when: ocp_cluster_installer_ocp_installer_extract is true
+
+- name: Check the downloaded OpenShift installer archive
+  ansible.builtin.stat:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+    path: "{{ ocp_cluster_installer_ocp_installer_stage_dir }}/{{ ocp_cluster_installer_ocp_installer_filename }}"  # yamllint disable-line rule:indentation
+  register: _ocp_cluster_installer_archive
+
+- name: Extract the OCP installer
+  ansible.builtin.unarchive:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+    src: "{{ ocp_cluster_installer_ocp_installer_stage_dir }}/{{ ocp_cluster_installer_ocp_installer_filename }}"  # yamllint disable-line rule:indentation
+    dest: "{{ ocp_cluster_installer_installer_dir }}"
+    remote_src: true
+  when:
+    - ocp_cluster_installer_ocp_installer_extract | bool  # yamllint disable-line rule:indentation
+    - not ansible_check_mode or (_ocp_cluster_installer_archive.stat.exists | default(false))
+
+- name: Create RHCOS download staging directory
+  ansible.builtin.file:
+   name: "{{ ocp_cluster_installer_ocp_rhcos_image_stage_dir }}"
+   state: directory
+   owner: root
+   group: root
+   mode: "0755"
+
+- name: Require the RHCOS live ISO SHA256
+  ansible.builtin.assert:
+    that:  # yamllint disable-line rule:indentation
+      - _ocp_cluster_installer_rhcos_sha256 is match('^[0-9a-fA-F]{64}$')  # yamllint disable-line rule:indentation
+    fail_msg: >-
+      RHCOS download needs a sha256. Set rhcos_live_iso_sha256 in the
+      repo's pins/versions.yml (staged as group_vars/all/versions.yml)
+      or pass _ocp_cluster_installer_rhcos_sha256. The ISO was not downloaded.
+
+- name: Check the RHCOS stage directory
+  ansible.builtin.stat:
+    path: "{{ ocp_cluster_installer_ocp_rhcos_image_stage_dir }}"  # yamllint disable-line rule:indentation
+  register: _ocp_cluster_installer_rhcos_stage
+
+- name: Download RHCOS Image
+  ansible.builtin.get_url:
+    url: "{{ ocp_cluster_installer_ocp_rhcos_url }}"  # yamllint disable-line rule:indentation
+    dest: "{{ ocp_cluster_installer_ocp_rhcos_image_stage_dir }}/{{ ocp_cluster_installer_ocp_rhcos_image_filename }}"
+    mode: "0644"
+    checksum: "sha256:{{ _ocp_cluster_installer_rhcos_sha256 }}"
+  when: not ansible_check_mode or (_ocp_cluster_installer_rhcos_stage.stat.isdir | default(false))

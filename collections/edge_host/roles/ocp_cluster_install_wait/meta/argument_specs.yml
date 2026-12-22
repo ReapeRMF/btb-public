@@ -1,0 +1,40 @@
+---
+argument_specs:
+  main:
+    short_description: Wait for the agent-based install to finish.
+    description:
+      - Runs openshift-install agent wait-for bootstrap-complete, then install-complete.
+      - Re-attaches after a non-zero exit, within one outer time limit.
+      - Writes .btb-install-started.json before the first wait, and .btb-install-complete.json when done.
+      - Asserts its hard dependencies first, the installer state, flock and timeout.
+    options:
+      ocp_cluster_install_wait_install_dir:
+        type: path
+        description:
+          - Directory the agent ISO was built in.
+          - Defaults to ocp_cluster_install_dir, else /opt/ocp/baremetal/4.20.36/install.
+      ocp_cluster_install_wait_installer_bin:
+        type: path
+        description: Installer binary. Defaults to openshift-install-fips beside the install dir.
+      ocp_cluster_install_wait_timeout_minutes:
+        type: float
+        default: 120
+        description: Outer limit for all attempts together, in minutes.
+      ocp_cluster_install_wait_resume_count:
+        type: int
+        default: 1
+        description: Re-attach this many times after a non-zero exit.
+      ocp_cluster_install_wait_retry_delay_seconds:
+        type: int
+        default: 60
+        description: Pause between attempts, clamped to the time left.
+      ocp_cluster_install_wait_log_level:
+        type: str
+        default: info
+        choices: [debug, info, warn, error]
+        description: openshift-install --log-level.
+      ocp_cluster_install_wait_force:
+        type: bool
+        description:
+          - Wait again even when the install is stamped complete.
+          - Defaults to ocp_cluster_install_force, else false.

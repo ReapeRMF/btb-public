@@ -1,0 +1,39 @@
+- name: Create agent ISO staging directory
+  ansible.builtin.file:
+    path: "{{ ocp_cluster_pre_install_agent_iso_stage_dir }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Set SELinux context on agent ISO staging directory
+  community.general.sefcontext:
+   target: "{{ ocp_cluster_pre_install_agent_iso_stage_dir }}"  # yamllint disable-line rule:indentation
+   setype: httpd_sys_content_t
+   state: present
+
+- name: Restore SELinux context on agent ISO staging directory
+  ansible.builtin.shell: "restorecon {{ ocp_cluster_pre_install_agent_iso_stage_dir }}"
+
+- name: Copy agent ISO to staging directory
+  ansible.builtin.shell:
+   cmd: "cp {{ ocp_cluster_pre_install_install_dir }}/{{ ocp_cluster_pre_install_agent_iso_filename }} {{ ocp_cluster_pre_install_agent_iso_stage_dir }}/"  # yamllint disable-line rule:line-length rule:indentation
+  when: ocp_cluster_pre_install_platform == "baremetal"
+
+- name: Set ownership and permission on agent ISO
+  ansible.builtin.file:
+    path: "{{ ocp_cluster_pre_install_agent_iso_stage_dir }}/{{ ocp_cluster_pre_install_agent_iso_filename }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Set SELinux context on agent ISO
+  community.general.sefcontext:
+# phase 1 does not reflow this existing line
+# yamllint disable-line rule:line-length
+   target: "{{ ocp_cluster_pre_install_agent_iso_stage_dir }}/{{ ocp_cluster_pre_install_agent_iso_filename }}"  # yamllint disable-line rule:indentation
+   setype: httpd_sys_content_t
+   state: present
+
+- name: Restore SELinux context on agent ISO
+  ansible.builtin.shell: >-
+    restorecon {{ ocp_cluster_pre_install_agent_iso_stage_dir }}/{{ ocp_cluster_pre_install_agent_iso_filename }}

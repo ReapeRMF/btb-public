@@ -1,0 +1,37 @@
+# Bare metal: ocp_cluster_agent_iso keeps a copy of the rendered pair,
+# builds the ISO only when the pair or the installer changed, and refuses
+# to rebuild once the nodes booted or the install started or finished.
+# Step 03 calls the same role, which is then a no-op. That role is a hard
+# dependency for bare metal (meta/main.yaml, README.md); it is included
+# here, not listed in meta dependencies, so a vSphere run never loads it.
+- name: Require the ocp_cluster_agent_iso role
+  ansible.builtin.assert:
+    that:
+      - _ocp_cluster_pre_install_iso_role | select('exists') | list | length > 0
+    fail_msg: >-
+      Bare-metal step 02 builds the agent ISO with the ocp_cluster_agent_iso
+      role, which is not beside this role or on the roles path. Copy
+      collections/edge_host/roles/ocp_cluster_agent_iso next to
+      ocp_cluster_pre_install, or add its directory to the roles path.
+    quiet: true
+  vars:
+    _ocp_cluster_pre_install_iso_role: >-
+      {{ [role_path ~ '/../ocp_cluster_agent_iso/tasks/main.yml']
+         + (lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH') | default([], true)
+            | map('ansible.builtin.expanduser')
+            | map('regex_replace', '$', '/ocp_cluster_agent_iso/tasks/main.yml') | list) }}
+  when: ocp_cluster_pre_install_platform == "baremetal"
+
+- name: Generate the agent ISO
+  ansible.builtin.include_role:
+    name: ocp_cluster_agent_iso
+  vars:
+    ocp_cluster_agent_iso_install_dir: "{{ ocp_cluster_pre_install_install_dir }}"
+    ocp_cluster_agent_iso_source_dir: "{{ ocp_cluster_pre_install_installer_dir }}"
+    ocp_cluster_agent_iso_installer_bin: "{{ ocp_cluster_pre_install_installer_dir }}/openshift-install-fips"
+  when: ocp_cluster_pre_install_platform == "baremetal"
+
+- name: Copy install-config to Installer Directory
+  ansible.builtin.shell:
+    cmd: "cp {{ ocp_cluster_pre_install_installer_dir }}/install-config.yaml {{ ocp_cluster_pre_install_install_dir }}/"
+  when: ocp_cluster_pre_install_platform == "vsphere"
