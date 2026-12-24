@@ -1,12 +1,72 @@
 ---
 # Standalone example. One inventory host per server. ilo_host is the BMC.
 # Set ilo_pxe_prep_username and ilo_pxe_prep_password in vaulted group_vars.
+# When either one is missing or empty (not in inventory, vault, or -e), the
+# playbook asks for it: the username visibly, the password without echo.
+# Values supplied by inventory, vault, or -e are kept and skip the prompt,
+# so unattended runs are unchanged. With no terminal and no values, the
+# prompts get no input and the role's own credential check fails.
 # The example group_vars map those from the vault names. Tasks that pass
 # them set no_log.
 - name: Prepare or restore HPE iLO PXE settings
   hosts: ilo_pxe_prep
   gather_facts: false
   connection: local
+  pre_tasks:
+    - name: Record whether the iLO username and password are already supplied
+      ansible.builtin.set_fact:
+        _ilo_pxe_prep_username_missing: >-
+          {{ ilo_pxe_prep_username is undefined or ilo_pxe_prep_username is none
+             or (ilo_pxe_prep_username | string | trim | length) == 0 }}
+        _ilo_pxe_prep_password_missing: >-
+          {{ ilo_pxe_prep_password is undefined or ilo_pxe_prep_password is none
+             or (ilo_pxe_prep_password | string | trim | length) == 0 }}
+      no_log: true
+      run_once: true
+      tags:
+        - always
+
+    - name: Ask for the iLO username
+      ansible.builtin.pause:
+        prompt: iLO username
+      register: _ilo_pxe_prep_username_prompt
+      run_once: true
+      when: _ilo_pxe_prep_username_missing | bool
+      tags:
+        - always
+
+    - name: Keep the typed iLO username
+      ansible.builtin.set_fact:
+        ilo_pxe_prep_username: >-
+          {{ hostvars[ansible_play_hosts_all[0]]._ilo_pxe_prep_username_prompt.user_input | trim }}
+      when:
+        - hostvars[ansible_play_hosts_all[0]]._ilo_pxe_prep_username_prompt.user_input is defined
+        - hostvars[ansible_play_hosts_all[0]]._ilo_pxe_prep_username_prompt.user_input | trim | length > 0
+      tags:
+        - always
+
+    - name: Ask for the iLO password
+      ansible.builtin.pause:
+        prompt: iLO password
+        echo: false
+      register: _ilo_pxe_prep_password_prompt
+      no_log: true
+      run_once: true
+      when: _ilo_pxe_prep_password_missing | bool
+      tags:
+        - always
+
+    - name: Keep the typed iLO password
+      ansible.builtin.set_fact:
+        ilo_pxe_prep_password: >-
+          {{ hostvars[ansible_play_hosts_all[0]]._ilo_pxe_prep_password_prompt.user_input }}
+      no_log: true
+      when:
+        - hostvars[ansible_play_hosts_all[0]]._ilo_pxe_prep_password_prompt.user_input is defined
+        - hostvars[ansible_play_hosts_all[0]]._ilo_pxe_prep_password_prompt.user_input | length > 0
+      tags:
+        - always
+
   tasks:
     - name: Run ilo_pxe_prep
       ansible.builtin.include_role:

@@ -108,6 +108,12 @@ ilo_pxe_prep_username: "{{ vault_ilo_username }}"
 ilo_pxe_prep_password: "{{ vault_ilo_password }}"
 ```
 
+If `ilo_pxe_prep_username` or `ilo_pxe_prep_password` is missing or empty
+(for example the vault values are not set), `playbooks/ilo_pxe_prep.yml`
+asks for it: the username visibly, the password without echo. Values from
+the inventory, vault, or `-e` are kept and skip the prompt. Without a
+terminal the prompt gets no input and the role's credential check fails.
+
 `examples/group_vars/ilo_pxe_prep.yml` shows that mapping. Every task that
 passes the account sets `no_log: true`. Ansible can still copy module
 arguments into its local tmp directory on the controller. `no_log` hides them
